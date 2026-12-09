@@ -1,0 +1,230 @@
+import { useEffect, useRef, useState } from 'react'
+import type { PageProps } from '../App'
+import { toast } from '../components/ui'
+import { api, setToken } from '../lib/api'
+import { getTheme, setTheme, type Theme } from '../lib/theme'
+import type { AiStatus } from '../lib/types'
+
+export default function SettingsPage({ me, reload }: PageProps) {
+  const [ai, setAi] = useState<AiStatus | null>(null)
+  useEffect(() => {
+    api.aiStatus().then(setAi).catch(() => setAi(null))
+  }, [])
+  const [school, setSchool] = useState(me.profile.school)
+  const [major, setMajor] = useState(me.profile.major)
+  const [grade, setGrade] = useState(me.profile.grade)
+  const [hours, setHours] = useState(String(me.profile.weekly_hours))
+  const [busy, setBusy] = useState(false)
+  const [theme, setThemeState] = useState<Theme>(getTheme())
+  const fileRef = useRef<HTMLInputElement>(null)
+
+  const changeTheme = (t: Theme) => {
+    setTheme(t)
+    setThemeState(t)
+  }
+
+  const exportData = async () => {
+    try {
+      const data = await api.backup()
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `evolve-backup-${new Date().toISOString().slice(0, 10)}.json`
+      a.click()
+      URL.revokeObjectURL(url)
+      toast('备份已下载，请妥善保存')
+    } catch {
+      toast('导出失败，请重试')
+    }
+  }
+
+  const importData = async (file: File) => {
+    if (!window.confirm('导入会合并备份里的数据（重复的自动跳过），确定继续吗？')) return
+    try {
+      const text = await file.text()
+      const parsed = JSON.parse(text)
+      const res = await api.restore(parsed)
+      const n = res.imported
+      toast(`导入完成：目标 ${n.goals} · 作业 ${n.homeworks} · 考试 ${n.exams} · 日志 ${n.logs}`)
+      await reload()
+    } catch (e) {
+      toast(e instanceof Error ? `导入失败：${e.message}` : '导入失败，请确认文件格式')
+    }
+  }
+
+  const save = async () => {
+    const w = parseInt(hours, 10)
+    if (!Number.isFinite(w) || w < 1 || w > 60) {
+      toast('每周投入需在 1–60 小时之间')
+      return
+    }
+    setBusy(true)
+    try {
+      await api.updateProfile({
+        school,
+        major,
+        grade,
+        skills: me.profile.skills,
+        interests: me.profile.interests,
+        weekly_hours: w,
+      })
+      await reload()
+      toast('已保存')
+    } catch {
+      toast('保存失败')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const logout = () => {
+    setToken(null)
+    window.location.reload()
+  }
+
+  return (
+    <div className="wrap" style={{ maxWidth: 720 }}>
+      <div className="page-head">
+        <div>
+          <h1>设置 ⚙️</h1>
+          <div className="sub">账号 {me.email}</div>
+        </div>
+      </div>
+
+      <div className="stack">
+        <div className="card card-pad">
+          <div className="card-head">
+            <h3>个人档案</h3>
+            <span className="hint">影响计划生成</span>
+          </div>
+          <div className="form-row">
+            <div className="field">
+              <label>学校</label>
+              <input className="input" value={school} onChange={(e) => setSchool(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>专业</label>
+              <input className="input" value={major} onChange={(e) => setMajor(e.target.value)} />
+            </div>
+          </div>
+          <div className="form-row">
+            <div className="field">
+              <label>年级</label>
+              <input className="input" value={grade} onChange={(e) => setGrade(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>每周可投入（小时）</label>
+              <input className="input" type="number" value={hours} onChange={(e) => setHours(e.target.value)} />
+            </div>
+          </div>
+          <button className="btn btn-primary" onClick={save} disabled={busy}>
+            {busy ? '保存中…' : '保存'}
+          </button>
+        </div>
+
+        <div className="card card-pad">
+          <div className="card-head">
+            <h3>接口与数据</h3>
+          </div>
+          <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
+            <a className="btn btn-ghost" href="/docs" target="_blank" rel="noreferrer">
+              📘 打开接口文档（Swagger）
+            </a>
+            <button
+              className="btn btn-ghost"
+              style={{ color: 'var(--coral)', borderColor: '#F6D9D2' }}
+              onClick={logout}
+            >
+              退出登录
+            </button>
+          </div>
+          <p className="muted" style={{ marginTop: 12, lineHeight: 1.8, fontSize: 12 }}>
+            数据存在服务端 SQLite 数据库（<code style={{ fontFamily: 'var(--mono)' }}>backend/evolve.db</code>），
+            换浏览器登录同一账号仍可看到。想恢复演示数据，重新执行
+            <code style={{ fontFamily: 'var(--mono)' }}> python -m backend.app.seed </code>
+            即可。
+          </p>
+        </div>
+
+        <div className="card card-pad">
+          <div className="card-head">
+            <h3>外观</h3>
+            <span className="tag plain">本地保存</span>
+          </div>
+          <p className="muted" style={{ fontSize: 12, marginBottom: 12 }}>选择你喜欢的界面风格，设置会保存在本机。</p>
+          <div className="theme-switch">
+            <button className={theme === 'light' ? 'active' : ''} onClick={() => changeTheme('light')}>
+              ☀️ 明亮
+            </button>
+            <button className={theme === 'dark' ? 'active' : ''} onClick={() => changeTheme('dark')}>
+              🌙 深色
+            </button>
+          </div>
+        </div>
+
+        <div className="card card-pad">
+          <div className="card-head">
+            <h3>数据备份与恢复</h3>
+            <span className="tag plain">JSON</span>
+          </div>
+          <p className="muted" style={{ lineHeight: 1.8, fontSize: 12, marginBottom: 12 }}>
+            导出当前账号的全部数据（目标、路线、作业、考试、进度日志），换机器或重装后导入即可恢复。
+            导入按标题+日期去重，重复导入不会产生副本，也不会覆盖现有数据。
+          </p>
+          <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
+            <button className="btn btn-ghost" onClick={exportData}>📥 导出备份</button>
+            <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>📤 导入备份</button>
+            <input
+              ref={fileRef} type="file" accept="application/json,.json" style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0]
+                if (f) importData(f)
+                e.target.value = ''
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="card card-pad">
+          <div className="card-head">
+            <h3>AI 引擎</h3>
+            <span className={`tag ${ai?.configured ? 'ok' : 'plain'}`}>
+              {ai?.configured ? '实时模式' : '演示模式'}
+            </span>
+          </div>
+          <p className="muted" style={{ lineHeight: 1.85, fontSize: 12 }}>
+            当前引擎：
+            <b style={{ color: 'var(--text)' }}>{ai?.configured ? 'DeepSeek 大模型' : '本地规则引擎'}</b>
+            {ai?.model ? `（${ai.model}）` : ''}。
+            {ai?.configured
+              ? '目标分析、路线生成、成果评价与 AI 助手均由大模型驱动，调用失败时自动降级到规则引擎。'
+              : '未配置 API Key，全部功能由本地规则引擎完成，行为稳定可复现。'}
+          </p>
+          {!ai?.configured && (
+            <p className="muted" style={{ lineHeight: 1.85, fontSize: 12, marginTop: 8 }}>
+              想接入真实大模型：在 <code style={{ fontFamily: 'var(--mono)' }}>platform.deepseek.com</code> 注册并创建 API Key，
+              在 <code style={{ fontFamily: 'var(--mono)' }}>backend/.env</code> 中写入
+              <code style={{ fontFamily: 'var(--mono)' }}> DEEPSEEK_API_KEY=你的密钥 </code>
+              并重启服务即可，无需改代码。密钥只留在服务端，不会下发到浏览器。
+            </p>
+          )}
+        </div>
+
+        <div className="card card-pad" style={{ background: 'var(--bg-2)', borderColor: 'transparent' }}>
+          <div className="card-head">
+            <h3>关于当前版本</h3>
+            <span className="tag plain">v2</span>
+          </div>
+          <p className="muted" style={{ lineHeight: 1.85 }}>
+            这是《软件项目管理》课程项目：前端 React + TypeScript + Vite，后端 FastAPI + SQLAlchemy + SQLite，
+            前后端通过 REST 接口通信，鉴权使用 JWT。
+            <br />
+            AI 引擎在 <code style={{ fontFamily: 'var(--mono)' }}>ai_engine.py</code>，
+            规则引擎保证确定性输出，配置 Key 后自动切换为 DeepSeek 大模型，两者接口签名一致。
+          </p>
+        </div>
+      </div>
+    </div>
+  )
+}

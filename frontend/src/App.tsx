@@ -1,0 +1,496 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import Icon from './components/Icon'
+import { Loading, ToastHost } from './components/ui'
+import { api, getToken, setToken } from './lib/api'
+import type { AnalysisData, Goal, Me } from './lib/types'
+import Login from './pages/Login'
+import TodayPage from './pages/Today'
+import Home from './pages/Home'
+import ProfilePage from './pages/Profile'
+import GoalsPage from './pages/Goals'
+import RoadmapPage from './pages/Roadmap'
+import BoardPage from './pages/Board'
+import FocusPage from './pages/Focus'
+import HomeworksPage from './pages/Homeworks'
+import ExamsPage from './pages/Exams'
+import WeeklyPage from './pages/Weekly'
+import ReviewPage from './pages/Review'
+import VocabPage from './pages/Vocab'
+import AppsPage from './pages/Apps'
+import AnalysisPage from './pages/Analysis'
+import SettingsPage from './pages/Settings'
+
+export type Route = 'today' | 'home' | 'profile' | 'goals' | 'roadmap' | 'board' | 'focus' | 'homeworks' | 'exams' | 'weekly' | 'vocab' | 'review' | 'apps' | 'analysis' | 'settings'
+
+export interface PageProps {
+  me: Me
+  goals: Goal[]
+  activeId: number | null
+  setActiveId: (id: number) => void
+  reload: () => Promise<void>
+  go: (r: Route) => void
+}
+
+const ROUTES: Route[] = ['today', 'home', 'profile', 'goals', 'roadmap', 'board', 'focus', 'homeworks', 'exams', 'weekly', 'vocab', 'review', 'apps', 'analysis', 'settings']
+
+const NAV: ({ group: string } | { route: Route; emoji: string; label: string })[] = [
+  { route: 'today', emoji: '☀️', label: '今日聚焦' },
+  { group: '成长主线' },
+  { route: 'home', emoji: '🏡', label: '首页总览' },
+  { route: 'profile', emoji: '🧠', label: 'AI 认知中心' },
+  { route: 'goals', emoji: '🎯', label: '我的目标' },
+  { route: 'roadmap', emoji: '🗺️', label: '成长路线' },
+  { group: '执行与反馈' },
+  { route: 'board', emoji: '📋', label: '任务工作台' },
+  { route: 'focus', emoji: '🍅', label: '专注番茄钟' },
+  { route: 'homeworks', emoji: '📚', label: '作业分类' },
+  { route: 'exams', emoji: '🏆', label: '考试与成绩' },
+  { route: 'analysis', emoji: '📊', label: '成长分析' },
+  { route: 'weekly', emoji: '📰', label: '学习周报' },
+  { group: '效率工具' },
+  { route: 'vocab', emoji: '📖', label: '词书生成' },
+  { route: 'review', emoji: '🃏', label: '单词卡片' },
+  { route: 'apps', emoji: '🔗', label: '应用导航' },
+  { group: '其他' },
+  { route: 'settings', emoji: '⚙️', label: '设置' },
+]
+
+const TIPS: Record<Route, string> = {
+  today: '这里汇总了所有到期和逾期的事项。先清掉红色的逾期项，再按今天截止的顺序做。',
+  home: '先做最接近截止的那一项，别的都往后放。要我帮你排顺序吗？',
+  profile: '画像里标了「AI 推断」又没确认的，不会参与计划生成。这条规则别删。',
+  goals: '目标越具体，拆出来的任务越能验收。把「学好 AI」换成「跑通一条完整链路」。',
+  roadmap: '路线是草稿不是命令。已完成的阶段不会因为你重新规划而消失。',
+  board: '同一时间最多推进 2 项。点卡片可以看完成标准、提交成果。',
+  focus: '一个番茄 25 分钟，只绑一个任务。完成的番茄会点亮热力图，也会加积分。',
+  homeworks: '按科目把作业归类，同名自动分组。完成一项作业 +10 积分，计入成长分析。',
+  exams: '设好目标分，考后回来填实际分。达成目标 +15 积分，达成率会进入成长分析。',
+  weekly: '本周完成任务、专注时长、作业与出分都打包在这里，一键复制或下载成周报。',
+  vocab: '提取生词后可一键生成 7 天复习计划，按 1/2/4/7 天间隔排进任务工作台。',
+  review: '看英文回忆中文，翻面自评掌握度。认识的词沉底，生词反复出现，每 5 词折算 1 积分。',
+  apps: '常用学习工具都在这里，点卡片直接跳转。标星的应用会置顶显示，减少翻找。',
+  analysis: '分数只反映覆盖了几条完成标准，不代表能力高低，别被它绑架。',
+  settings: '数据在服务端，换个浏览器登录同一账号还在。',
+}
+
+const QUESTIONS: Record<Route, string[]> = {
+  today: ['今天先做哪个', '有多少逾期的'],
+  home: ['今天先做哪个', '我进度正常吗'],
+  profile: ['推断的依据是什么', '画像还缺什么'],
+  goals: ['目标是不是太大', '怎么改成可验证的'],
+  roadmap: ['为什么这样分阶段', '哪一阶段最容易卡'],
+  board: ['完成标准怎么看', '任务太多想砍'],
+  focus: ['该先专注哪个任务', '怎么保持专注'],
+  homeworks: ['作业怎么分类', '积分怎么算'],
+  exams: ['达成率怎么算', '为什么要记成绩'],
+  weekly: ['周报包含什么', '积分怎么算'],
+  vocab: ['怎么用词书功能', '导入不背单词安全吗'],
+  review: ['卡片怎么用', '积分怎么算'],
+  apps: ['有哪些学习工具', '怎么加常用应用'],
+  analysis: ['我短板在哪', '评分可信吗'],
+  settings: ['数据存哪了', '怎么换成大模型'],
+}
+
+
+function routeFromHash(): Route {
+  const h = window.location.hash.replace(/^#\/?/, '').split('?')[0]
+  return (ROUTES as string[]).includes(h) ? (h as Route) : 'today'
+}
+
+export default function App() {
+  const [me, setMe] = useState<Me | null>(null)
+  const [booted, setBooted] = useState(false)
+  const [route, setRoute] = useState<Route>(routeFromHash())
+  const [goals, setGoals] = useState<Goal[]>([])
+  const [activeId, setActiveId] = useState<number | null>(null)
+  const [analysis, setAnalysis] = useState<AnalysisData | null>(null)
+
+  const go = useCallback((r: Route) => {
+    window.location.hash = `#/${r}`
+    setRoute(r)
+  }, [])
+
+  useEffect(() => {
+    const onHash = () => setRoute(routeFromHash())
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+
+  const reload = useCallback(async () => {
+    const [profile, list] = await Promise.all([api.me(), api.goals()])
+    setMe(profile)
+    setGoals(list)
+    setActiveId((prev) => (prev && list.some((g) => g.id === prev) ? prev : list[0]?.id ?? null))
+  }, [])
+
+  useEffect(() => {
+    ;(async () => {
+      if (!getToken()) {
+        setBooted(true)
+        return
+      }
+      try {
+        await reload()
+      } catch {
+        setToken(null)
+      } finally {
+        setBooted(true)
+      }
+    })()
+  }, [reload])
+
+  useEffect(() => {
+    if (!activeId) {
+      setAnalysis(null)
+      return
+    }
+    api
+      .analysis(activeId)
+      .then(setAnalysis)
+      .catch(() => setAnalysis(null))
+  }, [activeId, goals, route])
+
+  const activeGoal = useMemo(() => goals.find((g) => g.id === activeId) ?? null, [goals, activeId])
+
+  if (!booted) return <Loading text="正在加载工作台…" />
+
+  if (!me) {
+    return (
+      <>
+        <Login
+          onDone={async () => {
+            await reload()
+            go('today')
+          }}
+        />
+        <ToastHost />
+      </>
+    )
+  }
+
+  const props: PageProps = { me, goals, activeId, setActiveId, reload, go }
+  const pages: Record<Route, JSX.Element> = {
+    today: <TodayPage {...props} />,
+    home: <Home {...props} />,
+    profile: <ProfilePage {...props} />,
+    goals: <GoalsPage {...props} />,
+    roadmap: <RoadmapPage {...props} />,
+    board: <BoardPage {...props} />,
+    focus: <FocusPage {...props} />,
+    homeworks: <HomeworksPage {...props} />,
+    exams: <ExamsPage {...props} />,
+    weekly: <WeeklyPage {...props} />,
+    vocab: <VocabPage {...props} />,
+    review: <ReviewPage {...props} />,
+    apps: <AppsPage {...props} />,
+    analysis: <AnalysisPage {...props} />,
+    settings: <SettingsPage {...props} />,
+  }
+
+  const pending = analysis ? analysis.summary.total - analysis.summary.done : 0
+
+  return (
+    <>
+      <div className="app">
+        <aside className="sidebar">
+          <div className="brand">
+            <div className="brand-mark">E</div>
+            <div className="brand-text">
+              <strong>Evolve AI</strong>
+              <span>大学生成长助手</span>
+            </div>
+          </div>
+
+          <nav className="nav">
+            {NAV.map((n, i) =>
+              'group' in n ? (
+                <div className="nav-label" key={`g${i}`}>
+                  {n.group}
+                </div>
+              ) : (
+                <button
+                  key={n.route}
+                  className={`nav-item${route === n.route ? ' active' : ''}`}
+                  onClick={() => go(n.route)}
+                >
+                  <span className="emo">{n.emoji}</span>
+                  <span>{n.label}</span>
+                  {n.route === 'board' && pending > 0 && <span className="badge">{pending}</span>}
+                </button>
+              ),
+            )}
+          </nav>
+
+          <div className="sidebar-foot">
+            <div className="demo-badge">
+              <span className="dot" />
+              <div>
+                <b>{analysis?.engine === 'deepseek' ? '实时模式' : '演示模式'}</b>
+                <small>{analysis?.engine === 'deepseek' ? 'AI 由 DeepSeek 大模型驱动' : 'AI 是规则引擎，不是大模型'}</small>
+              </div>
+            </div>
+            <button className="user-chip" onClick={() => go('settings')}>
+              <div className="avatar">{me.name.slice(0, 1)}</div>
+              <div style={{ textAlign: 'left' }}>
+                <div className="u-name">{me.name}</div>
+                <div className="u-sub">
+                  {me.profile.major || '未填写专业'}
+                  {me.profile.grade ? ` · ${me.profile.grade}` : ''}
+                </div>
+              </div>
+            </button>
+          </div>
+        </aside>
+
+        <main className="main">{pages[route]}</main>
+
+        <Rail route={route} me={me} analysis={analysis} activeGoal={activeGoal} go={go} />
+      </div>
+      <ToastHost />
+    </>
+  )
+}
+
+/* ------------------------------------------------------------------ */
+function Rail({
+  route,
+  me,
+  analysis,
+  activeGoal,
+  go,
+}: {
+  route: Route
+  me: Me
+  analysis: AnalysisData | null
+  activeGoal: Goal | null
+  go: (r: Route) => void
+}) {
+  const [chat, setChat] = useState<{ me: boolean; text: string }[]>([])
+  const [input, setInput] = useState('')
+  const [typing, setTyping] = useState(false)
+
+  useEffect(() => {
+    setChat([])
+  }, [route])
+
+  const answer = (q: string) => {
+    const t = q.replace(/\s/g, '')
+    const s = analysis?.summary
+    if (/进度|正常|落后/.test(t) && s) {
+      return `已完成 ${s.done}/${s.total}（${s.pct}%），计划进度 ${s.pace}%。${
+        s.pct >= s.pace ? '略快于计划，可以把单项产出的标准调高一点。' : '比计划慢，先集中做完当前阶段。'
+      }`
+    }
+    if (/先做|今天|排|顺序/.test(t) && s) {
+      return s.overdue
+        ? `有 ${s.overdue} 项过期了。先去任务工作台把最近那项处理掉，或者让我帮你顺延。`
+        : `还有 ${s.total - s.done} 项没完成，按截止时间从近到远做，一次只推 1–2 项。`
+    }
+    if (/可行|太大|来不来得及/.test(t) && activeGoal) {
+      const a = activeGoal.analysis
+      return `规则引擎算下来可行性 ${a.feasibility}%：剩 ${a.days} 天，可投入约 ${a.capacity} 小时，通常需要 ${a.need} 小时。${
+        a.capacity < a.need ? '偏紧，建议砍掉 30% 范围。' : '总量够，关键在节奏。'
+      }`
+    }
+    if (/标准|提交|成果/.test(t)) {
+      return '完成标准就是任务创建时定下的几条可检查要求。提交成果时后端逐条比对，告诉你哪条没覆盖，而不是甩个分数。'
+    }
+    if (/依据|推断|画像/.test(t)) {
+      return '每条画像都记了来源和确认状态。AI 推断的在你确认前不参与计划生成，可以直接删掉。'
+    }
+    if (/评分|可信/.test(t)) {
+      return '现在的分数是规则引擎按「覆盖了几条标准」算的，不是能力测量。接大模型后会同时给出依据。'
+    }
+    if (/阶段|为什么/.test(t)) {
+      return '分阶段是把长目标切成能验收的短周期。每阶段必须交一份可检查的成果，才允许进下一阶段。'
+    }
+    if (/砍|太多|没时间/.test(t)) {
+      return '去成长路线点「AI 重新规划」，它会列出顺延、压缩、拆细几类动作，你勾哪条它才做哪条。'
+    }
+    if (/数据|大模型|换|保存/.test(t)) {
+      return '数据在服务端 SQLite，换浏览器登录还在。换大模型只改 backend/app/ai_engine.py 里四个函数，接口层不动。'
+    }
+    return '这个我记下了。规则引擎目前只能答和目标、任务、成果相关的问题，接上大模型后才能自由聊。'
+  }
+
+  const send = async (text: string) => {
+    const q = text.trim()
+    if (!q) return
+    setChat((prev) => [...prev, { me: true, text: q }])
+    setInput('')
+    setTyping(true)
+    try {
+      const context = {
+        route,
+        page_tip: TIPS[route],
+        summary: analysis?.summary ?? null,
+        active_goal: activeGoal
+          ? { title: activeGoal.title, feasibility: activeGoal.feasibility, deadline: activeGoal.deadline }
+          : null,
+        insight: analysis?.insight ?? null,
+      }
+      const res = await api.chat(q, context)
+      const reply = res.answer || answer(q)
+      setChat((prev) => [...prev, { me: false, text: reply }])
+    } catch {
+      // 后端不可用时用本地规则引擎回答，保证助手永远有回应
+      setTimeout(() => {
+        setChat((prev) => [...prev, { me: false, text: answer(q) }])
+      }, 260)
+    } finally {
+      setTyping(false)
+    }
+  }
+
+  const hm = analysis?.heatmap ?? []
+  const weeks: { date: string; count: number }[][] = []
+  for (let i = 0; i < hm.length; i += 7) weeks.push(hm.slice(i, i + 7))
+  const level = (c: number) => (c === 0 ? '' : c === 1 ? 'l1' : c === 2 ? 'l2' : c <= 4 ? 'l3' : 'l4')
+  const badges = analysis?.badges ?? []
+
+  return (
+    <aside className="copilot">
+      <div className="profile-head">
+        <div className="av">{me.name.slice(0, 1)}</div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div className="nm">{me.name}</div>
+          <div className="rl">正在成长的开发者</div>
+        </div>
+        <button className="icon-btn" onClick={() => go('settings')}>
+          <Icon name="settings" />
+        </button>
+      </div>
+
+      <div className="copilot-body">
+        <div className="rail-block" style={{ paddingTop: 0 }}>
+          <div className="rail-title">我的目标</div>
+          {activeGoal ? (
+            <>
+              <div style={{ fontSize: 13, fontWeight: 600, lineHeight: 1.55, letterSpacing: '-.01em' }}>
+                {activeGoal.title}
+              </div>
+              <div className="muted" style={{ fontSize: 11, marginTop: 6 }}>
+                可行性 {activeGoal.feasibility}% · 截止 {activeGoal.deadline.replace(/-/g, '.')}
+              </div>
+            </>
+          ) : (
+            <div className="muted" style={{ fontSize: 12 }}>
+              还没有目标，去「我的目标」创建一个。
+            </div>
+          )}
+        </div>
+
+        {analysis && (
+          <>
+            <div className="rail-block" style={{ paddingTop: 0 }}>
+              <div className="rail-title">成长状态</div>
+              <div className="reward-grid">
+                <div className="reward hi">
+                  <div className="k">连续行动</div>
+                  <div className="streak-num">
+                    <b>{analysis.streak}</b>
+                    <span className="emo">🔥</span>
+                  </div>
+                </div>
+                <div className="reward">
+                  <div className="k">成长积分</div>
+                  <div className="v">{analysis.points}</div>
+                </div>
+                <div className="reward">
+                  <div className="k">阶段通关</div>
+                  <div className="v">{analysis.stages_cleared}</div>
+                </div>
+                <div className="reward">
+                  <div className="k">成果评价</div>
+                  <div className="v">{analysis.summary.avg_score || '—'}</div>
+                </div>
+              </div>
+            </div>
+
+            <div className="rail-block" style={{ paddingTop: 0 }}>
+              <div className="rail-title">徽章</div>
+              <div className="badges">
+                {badges.map((b) => (
+                  <div className={`badge-chip${b.got ? ' got' : ''}`} key={b.key} title={b.name}>
+                    <span className="emo">{b.emoji}</span>
+                    <span className="nm">{b.name}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="rail-block" style={{ paddingTop: 0 }}>
+              <div className="rail-title">最近 12 周活跃</div>
+              <div className="heatmap">
+                {weeks.map((w, i) => (
+                  <div className="wk" key={i}>
+                    {w.map((d) => (
+                      <div className={`cell ${level(d.count)}`} key={d.date} title={`${d.date} · ${d.count} 条记录`} />
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <div className="hm-legend">
+                少
+                <span className="cell" />
+                <span className="cell l1" />
+                <span className="cell l2" />
+                <span className="cell l3" />
+                <span className="cell l4" />
+                多
+              </div>
+            </div>
+          </>
+        )}
+
+        <div className="rail-block" style={{ paddingTop: 0 }}>
+          <div className="rail-title">AI 提醒</div>
+          <div className="msg">
+            <div className="av">AI</div>
+            <div className="bubble">{analysis?.insight || TIPS[route]}</div>
+          </div>
+          {chat.map((m, i) => (
+            <div className={`msg${m.me ? ' me' : ''}`} key={i} style={{ marginTop: 10 }}>
+              <div className="av">{m.me ? '我' : 'AI'}</div>
+              <div className="bubble">{m.text}</div>
+            </div>
+          ))}
+          {typing && (
+            <div className="msg" style={{ marginTop: 10 }}>
+              <div className="av">AI</div>
+              <div className="bubble">
+                <span className="muted">正在思考…</span>
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="copilot-foot">
+        <div className="suggests">
+          {QUESTIONS[route].map((q) => (
+            <button className="suggest" key={q} onClick={() => send(q)}>
+              {q}
+            </button>
+          ))}
+        </div>
+        <div className="ask">
+          <textarea
+            value={input}
+            onChange={(e) => setInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                send(input)
+              }
+            }}
+            placeholder="问点什么…"
+          />
+          <button onClick={() => send(input)} aria-label="发送">
+            <Icon name="send" />
+          </button>
+        </div>
+      </div>
+    </aside>
+  )
+}

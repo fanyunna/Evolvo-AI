@@ -1,0 +1,126 @@
+from __future__ import annotations
+
+from datetime import date
+
+from pydantic import BaseModel, Field
+
+
+class RegisterIn(BaseModel):
+    email: str = Field(min_length=5, max_length=120)
+    password: str = Field(min_length=6, max_length=64)
+    name: str = Field(min_length=1, max_length=30)
+
+
+class LoginIn(BaseModel):
+    email: str
+    password: str
+
+
+class ProfileIn(BaseModel):
+    school: str = ""
+    major: str = ""
+    grade: str = ""
+    skills: list[str] = []
+    interests: list[str] = []
+    weekly_hours: int = Field(default=8, ge=1, le=60)
+
+
+class FactIn(BaseModel):
+    key: str = Field(min_length=1, max_length=40)
+    value: str = Field(min_length=1, max_length=500)
+    source: str = "对话采集"
+    confirmed: bool = False
+
+
+class FactPatch(BaseModel):
+    value: str | None = None
+    confirmed: bool | None = None
+
+
+class GoalIn(BaseModel):
+    title: str = Field(min_length=4, max_length=200)
+    detail: str = ""
+    deadline: date
+
+
+class TaskPatch(BaseModel):
+    status: str | None = None
+    category: str | None = Field(default=None, max_length=40)
+
+
+class SubmitIn(BaseModel):
+    content: str = Field(min_length=1)
+    file_name: str = ""
+
+
+class AdjustIn(BaseModel):
+    keys: list[str]
+
+
+class ChatIn(BaseModel):
+    question: str = Field(min_length=1, max_length=500)
+    context: dict = {}
+
+
+class VocabIn(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    min_length: int = 3
+
+
+class FocusIn(BaseModel):
+    minutes: int = Field(ge=1, le=180)
+    mode: str = "focus"  # focus / short_break / long_break
+    task_id: int | None = None
+    task_title: str = ""
+
+
+class ReviewPlanIn(BaseModel):
+    words: list[str] = Field(min_length=1, max_length=200)
+    title: str = "英语词汇复习"
+    days: int = 7
+
+
+class HomeworkIn(BaseModel):
+    course: str = Field(min_length=1, max_length=40)
+    title: str = Field(min_length=1, max_length=160)
+    detail: str = ""
+    due_date: date
+    priority: str = "normal"
+
+
+class HomeworkPatch(BaseModel):
+    course: str | None = Field(default=None, max_length=40)
+    title: str | None = Field(default=None, max_length=160)
+    detail: str | None = None
+    due_date: date | None = None
+    priority: str | None = None
+    status: str | None = None
+
+
+class ExamIn(BaseModel):
+    subject: str = Field(min_length=1, max_length=60)
+    title: str = Field(min_length=1, max_length=160)
+    exam_date: date
+    target_score: int = Field(ge=0, le=100)
+    note: str = ""
+
+
+class ExamPatch(BaseModel):
+    subject: str | None = Field(default=None, max_length=60)
+    title: str | None = Field(default=None, max_length=160)
+    exam_date: date | None = None
+    target_score: int | None = Field(default=None, ge=0, le=100)
+    actual_score: int | None = Field(default=None, ge=0, le=100)
+    note: str | None = None
+
+
+class RestoreIn(BaseModel):
+    """数据恢复请求：payload 为备份文件完整内容。"""
+    payload: dict
+
+
+class ReviewRecordIn(BaseModel):
+    total: int = Field(ge=1, le=500)
+    known: int = Field(ge=0, le=500)
+    fuzzy: int = Field(ge=0, le=500)
+    forgot: int = Field(ge=0, le=500)

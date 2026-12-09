@@ -1,0 +1,29 @@
+# 依赖
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# 构建产物（如需一键演示可保留 dist）
+# frontend/dist/
+
+# 数据库与日志
+backend/evolve.db
+*.log
+
+# 密钥配置（切勿提交真实密钥）
+backend/.env
+
+# 编辑器
+.vscode/
+.idea/
+.DS_Store
+
+# 临时文件
+_auto.html
+_shot*.png
+
+# 内部工作记录与生成文档
+.workbuddy/
+output/
