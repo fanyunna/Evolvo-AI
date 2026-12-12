@@ -4,6 +4,7 @@ import type {
   ChatResult,
   Exam,
   ExamData,
+  ExtractedFact,
   Fact,
   FocusStats,
   Goal,
@@ -67,6 +68,9 @@ export const api = {
 
   addFact: (key: string, value: string, source = '对话采集', confirmed = false) =>
     request<Fact>('/profile/facts', { method: 'POST', body: body({ key, value, source, confirmed }) }),
+
+  extractFact: (text: string) =>
+    request<ExtractedFact>('/profile/facts/extract', { method: 'POST', body: body({ text }) }),
 
   patchFact: (id: number, patch: { value?: string; confirmed?: boolean }) =>
     request<Fact>(`/profile/facts/${id}`, { method: 'PATCH', body: body(patch) }),

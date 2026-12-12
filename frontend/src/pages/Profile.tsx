@@ -23,15 +23,15 @@ export default function ProfilePage({ me, reload }: PageProps) {
     setChat((prev) => [...prev, { me: true, text: v }])
     setBusy(true)
     try {
-      let key = '补充说明'
-      if (/小时|时间|周/.test(v)) key = '时间约束'
-      else if (/技能|会|掌握|学过/.test(v)) key = '补充技能'
-      else if (/目标|想做|希望/.test(v)) key = '成长方向'
-      await api.addFact(key, v, '对话采集', false)
+      // 对话采集改走后端 AI 提取接口：分类由 ai_engine.extract_profile_fact 判定
+      const fact = await api.extractFact(v)
       await reload()
       setChat((prev) => [
         ...prev,
-        { me: false, text: `记下了，我已经把它存成一条「${key}」，并标记为待确认。确认后才会参与计划生成。` },
+        {
+          me: false,
+          text: `已记下，AI 把它识别为「${fact.key}」（置信度 ${fact.confidence}%），来源为 AI 提取，标记为待确认。你确认后才会参与计划生成。`,
+        },
       ])
     } catch {
       toast('保存失败，请重试')

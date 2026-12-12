@@ -7,6 +7,13 @@ export interface Fact {
   updated_at: string | null
 }
 
+/** AI 画像事实提取结果：在 Fact 基础上附带分类置信度与引擎标记。 */
+export interface ExtractedFact extends Fact {
+  confidence: number
+  engine: string
+  note: string
+}
+
 export interface Profile {
   school: string
   major: string
