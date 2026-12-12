@@ -102,18 +102,21 @@ npm run dev      # http://localhost:5173，/api 已代理到 8001
 ```
 evolve-ai-app/
 ├── run.py                     一键启动
+├── docs/
+│   └── 需求分析报告.docx       课程需求报告（全产品，M1 认知画像详写）
 ├── backend/
 │   ├── requirements.txt
 │   ├── evolve.db              SQLite 数据（首次运行生成）
 │   ├── app/
 │   │   ├── main.py            FastAPI 入口、CORS、静态托管
-│   │   ├── api.py             全部路由与序列化
+│   │   ├── m1_profile.py      M1 用户与个人认知中心：认证 + 画像 + 画像事实（含 AI 提取）
+│   │   ├── api.py             目标/任务/分析等其余路由与序列化
 │   │   ├── models.py          13 张表的 ORM 定义
 │   │   ├── schemas.py         请求体校验
 │   │   ├── security.py        JWT + 密码哈希
-│   │   ├── ai_engine.py       规则引擎（四个函数）
+│   │   ├── ai_engine.py       规则引擎 + 大模型双模式（五个函数）
 │   │   └── seed.py            演示数据
-│   └── tests/test_api.py      24 条接口用例
+│   └── tests/                 接口用例（test_api / test_m1_profile / test_homeworks 等）
 └── frontend/
     └── src/
         ├── App.tsx            外壳、导航、路由、AI 助手面板
@@ -150,6 +153,7 @@ evolve-ai-app/
 | GET | /api/auth/me | 当前用户 + 画像 |
 | PUT | /api/profile | 更新画像 |
 | POST/PATCH/DELETE | /api/profile/facts/{id} | 画像事实的增改删与确认 |
+| POST | /api/profile/facts/extract | AI 画像事实提取：一句话自动分类（时间约束/技能/短板/方向等），落库为「AI 提取」来源的待确认事实 |
 | GET/POST | /api/goals | 目标列表 / 创建（含可行性分析） |
 | POST | /api/goals/{id}/plan | 生成成长路线（确认后调用） |
 | GET | /api/goals/{id}/plan | 读取路线（含版本历史） |
@@ -182,22 +186,29 @@ evolve-ai-app/
 ```bash
 python run.py                       # 另开一个终端
 python -m backend.tests.test_api
+python -m backend.tests.test_m1_profile
 ```
 
-当前 24 条用例全部通过，覆盖：注册/登录/鉴权、画像增改删、目标校验、
-路线生成与幂等、任务状态流转、成果评价、计划调整与版本递增、**越权访问与数据隔离**。
+全部用例通过，覆盖：注册/登录/鉴权、画像增改删、目标校验、
+路线生成与幂等、任务状态流转、成果评价、计划调整与版本递增、**越权访问与数据隔离**；
+`test_m1_profile` 额外覆盖 AI 画像事实提取的分类正确性、待确认落库与跨用户 404。
 
 ## AI 双引擎：规则引擎 + DeepSeek 大模型
 
-AI 能力在 `backend/app/ai_engine.py`，四个主函数签名不变，业务层无需改动：
+AI 能力在 `backend/app/ai_engine.py`，五个主函数签名不变，业务层无需改动：
 
 ```python
+extract_profile_fact(...)  # 画像事实提取：对用户一句话分类（时间约束/技能/短板/方向等）
 analyze_goal(...)          # 目标可行性分析
 build_plan_blueprint(...)  # 生成阶段与任务
 evaluate_submission(...)   # 按完成标准评价成果
 suggest_adjustments(...)   # 给出计划调整建议
-answer_question(...)       # AI 助手自由问答（新增）
+answer_question(...)       # AI 助手自由问答
 ```
+
+`extract_profile_fact` 服务于 M1 认知中心的对话采集：前端把用户输入交给
+`POST /api/profile/facts/extract`，后端判定事实分类并落库为「AI 提取」来源的
+**待确认**事实，用户确认后才参与计划生成。
 
 **默认（演示模式）**：不配置 Key 时全部走本地规则引擎，输出确定性、可复现，功能完整可用。
 
