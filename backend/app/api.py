@@ -6,12 +6,12 @@ from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import PlainTextResponse
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from . import ai_engine, llm
 from .db import get_db
+from .m1_profile import get_current_user, log_event, profile_dict
 from .models import (
     Evaluation,
     Exam,
@@ -25,14 +25,12 @@ from .models import (
     Submission,
     Task,
     User,
-    UserProfile,
 )
 from .schemas import (
     AdjustIn,
     ChatIn,
     ExamIn,
     ExamPatch,
-    FactIn,
     FocusIn,
     HomeworkIn,
     HomeworkPatch,
@@ -40,36 +38,12 @@ from .schemas import (
     ReviewPlanIn,
     ReviewRecordIn,
     VocabIn,
-    FactPatch,
     GoalIn,
-    LoginIn,
-    ProfileIn,
-    RegisterIn,
     SubmitIn,
     TaskPatch,
 )
-from .security import create_token, decode_token, hash_password, verify_password
 
 router = APIRouter(prefix="/api")
-bearer = HTTPBearer(auto_error=False)
-
-
-# --------------------------------------------------------------------------- #
-# 依赖：当前用户
-# --------------------------------------------------------------------------- #
-def get_current_user(
-    cred: HTTPAuthorizationCredentials | None = Depends(bearer),
-    db: Session = Depends(get_db),
-) -> User:
-    if cred is None:
-        raise HTTPException(status_code=401, detail="未登录")
-    uid = decode_token(cred.credentials)
-    if uid is None:
-        raise HTTPException(status_code=401, detail="登录已过期，请重新登录")
-    user = db.get(User, uid)
-    if user is None:
-        raise HTTPException(status_code=401, detail="用户不存在")
-    return user
 
 
 # --------------------------------------------------------------------------- #
@@ -77,30 +51,6 @@ def get_current_user(
 # --------------------------------------------------------------------------- #
 def _d(value) -> str | None:
     return value.isoformat() if value else None
-
-
-def fact_dict(f: ProfileFact) -> dict:
-    return {
-        "id": f.id,
-        "key": f.key,
-        "value": f.value,
-        "source": f.source,
-        "confirmed": f.confirmed,
-        "updated_at": f.updated_at.strftime("%Y-%m-%d") if f.updated_at else None,
-    }
-
-
-def profile_dict(profile: UserProfile | None, facts: list[ProfileFact]) -> dict:
-    p = profile or UserProfile(skills=[], interests=[], weekly_hours=8)
-    return {
-        "school": p.school or "",
-        "major": p.major or "",
-        "grade": p.grade or "",
-        "skills": p.skills or [],
-        "interests": p.interests or [],
-        "weekly_hours": p.weekly_hours or 8,
-        "facts": [fact_dict(f) for f in facts],
-    }
 
 
 def goal_dict(g: Goal) -> dict:
@@ -193,10 +143,6 @@ def plan_dict(plan: Plan, include_tasks: bool = True) -> dict:
 # --------------------------------------------------------------------------- #
 # 内部工具
 # --------------------------------------------------------------------------- #
-def log_event(db: Session, user_id: int, kind: str, text: str) -> None:
-    db.add(ProgressLog(user_id=user_id, type=kind, text=text[:300]))
-
-
 def owned_goal(db: Session, user_id: int, goal_id: int) -> Goal:
     goal = db.get(Goal, goal_id)
     if goal is None or goal.user_id != user_id:
@@ -230,105 +176,6 @@ def plan_tree(db: Session, plan: Plan) -> list[dict]:
             ],
         })
     return out
-
-
-# --------------------------------------------------------------------------- #
-# 认证
-# --------------------------------------------------------------------------- #
-@router.post("/auth/register", tags=["认证"])
-def register(body: RegisterIn, db: Session = Depends(get_db)):
-    email = body.email.strip().lower()
-    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", email):
-        raise HTTPException(status_code=400, detail="邮箱格式不正确")
-    if db.scalars(select(User).where(User.email == email)).first():
-        raise HTTPException(status_code=409, detail="该邮箱已注册")
-    user = User(email=email, name=body.name.strip(), password_hash=hash_password(body.password))
-    db.add(user)
-    db.flush()
-    db.add(UserProfile(user_id=user.id, skills=[], interests=[], weekly_hours=8))
-    log_event(db, user.id, "account", "创建账号")
-    db.commit()
-    db.refresh(user)
-    return {"token": create_token(user.id), "user": {"id": user.id, "name": user.name, "email": user.email}}
-
-
-@router.post("/auth/login", tags=["认证"])
-def login(body: LoginIn, db: Session = Depends(get_db)):
-    email = body.email.strip().lower()
-    user = db.scalars(select(User).where(User.email == email)).first()
-    if user is None or not verify_password(body.password, user.password_hash):
-        raise HTTPException(status_code=401, detail="邮箱或密码不正确")
-    return {"token": create_token(user.id), "user": {"id": user.id, "name": user.name, "email": user.email}}
-
-
-@router.get("/auth/me", tags=["认证"])
-def me(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    facts = db.scalars(select(ProfileFact).where(ProfileFact.user_id == user.id).order_by(ProfileFact.id)).all()
-    return {
-        "id": user.id,
-        "name": user.name,
-        "email": user.email,
-        "profile": profile_dict(user.profile, list(facts)),
-    }
-
-
-# --------------------------------------------------------------------------- #
-# 画像
-# --------------------------------------------------------------------------- #
-@router.get("/profile", tags=["画像"])
-def get_profile(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    facts = db.scalars(select(ProfileFact).where(ProfileFact.user_id == user.id).order_by(ProfileFact.id)).all()
-    return profile_dict(user.profile, list(facts))
-
-
-@router.put("/profile", tags=["画像"])
-def update_profile(body: ProfileIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    profile = user.profile
-    if profile is None:
-        profile = UserProfile(user_id=user.id)
-        db.add(profile)
-    profile.school = body.school
-    profile.major = body.major
-    profile.grade = body.grade
-    profile.skills = body.skills
-    profile.interests = body.interests
-    profile.weekly_hours = body.weekly_hours
-    db.commit()
-    facts = db.scalars(select(ProfileFact).where(ProfileFact.user_id == user.id).order_by(ProfileFact.id)).all()
-    return profile_dict(profile, list(facts))
-
-
-@router.post("/profile/facts", tags=["画像"])
-def add_fact(body: FactIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    fact = ProfileFact(user_id=user.id, key=body.key, value=body.value, source=body.source, confirmed=body.confirmed)
-    db.add(fact)
-    db.commit()
-    db.refresh(fact)
-    return fact_dict(fact)
-
-
-@router.patch("/profile/facts/{fact_id}", tags=["画像"])
-def patch_fact(fact_id: int, body: FactPatch, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    fact = db.get(ProfileFact, fact_id)
-    if fact is None or fact.user_id != user.id:
-        raise HTTPException(status_code=404, detail="画像信息不存在")
-    if body.value is not None:
-        fact.value = body.value
-    if body.confirmed is not None:
-        fact.confirmed = body.confirmed
-    db.commit()
-    db.refresh(fact)
-    return fact_dict(fact)
-
-
-@router.delete("/profile/facts/{fact_id}", tags=["画像"])
-def delete_fact(fact_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    fact = db.get(ProfileFact, fact_id)
-    if fact is None or fact.user_id != user.id:
-        raise HTTPException(status_code=404, detail="画像信息不存在")
-    db.delete(fact)
-    db.commit()
-    return {"ok": True}
 
 
 # --------------------------------------------------------------------------- #

@@ -37,6 +37,12 @@ class FactPatch(BaseModel):
     confirmed: bool | None = None
 
 
+class FactExtractIn(BaseModel):
+    """AI 画像事实提取请求：用户的一句话输入。"""
+
+    text: str = Field(min_length=2, max_length=500)
+
+
 class GoalIn(BaseModel):
     title: str = Field(min_length=4, max_length=200)
     detail: str = ""

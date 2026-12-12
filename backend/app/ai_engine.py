@@ -1,7 +1,7 @@
-"""规则引擎 + 大模型双模式：目标分析 / 路线生成 / 成果评价 / 计划调整。
+"""规则引擎 + 大模型双模式：目标分析 / 路线生成 / 成果评价 / 计划调整 / 画像事实提取。
 
 设计要点：
-1. 四个主函数的签名与返回结构保持不变，业务层（api.py）无需改动。
+1. 五个主函数的签名与返回结构保持不变，业务层（api.py / m1_profile.py）无需改动。
 2. 每个函数先用规则算出「结构性结果」（日期、数量、合法性），再让大模型在这些
    骨架上生成更自然的文案与判断；模型输出经过严格校验，非法即回退规则结果。
 3. 未配置 DEEPSEEK_API_KEY 或调用失败时，全部自动降级为纯规则引擎，行为与 v2 一致。
@@ -514,3 +514,71 @@ def answer_question(question: str, context: dict) -> tuple[str | None, str]:
     except Exception:
         pass
     return None, ENGINE
+
+
+# --------------------------------------------------------------------------- #
+# 画像事实提取（M1 用户与个人认知中心）
+# --------------------------------------------------------------------------- #
+# 画像事实的合法分类键，与 seed.py / 前端认知中心的用法保持一致
+FACT_KEYS = ("专业背景", "已掌握技能", "时间约束", "能力短板", "成长方向", "补充说明")
+
+# 分类优先级从高到低：先判断更「硬」的事实（时间、短板、方向），再判断技能与背景
+_FACT_KEY_PATTERNS: list[tuple[str, str, int]] = [
+    (r"时间|小时|每周|周[一二三四五六日天]|晚上|周末|空闲|作息", "时间约束", 72),
+    (r"不会|不熟|缺乏|短板|薄弱|没做过|没接触|跟不上", "能力短板", 68),
+    (r"考研|考证|求职|实习|秋招|想做|希望|打算|目标|方向|准备|规划", "成长方向", 66),
+    (r"会|掌握|学过|熟悉|用过|擅长|技能|能做", "已掌握技能", 70),
+    (r"专业|学校|年级|就读|学院|大[一二三四五]", "专业背景", 74),
+]
+
+
+def _extract_profile_fact_rule(text: str) -> dict:
+    """规则版画像提取：按关键词分类并清洗文本，输出一条带置信度的画像事实。"""
+    clean = re.sub(r"\s+", " ", text or "").strip()[:300]
+    key, confidence = "补充说明", 35
+    for pattern, k, conf in _FACT_KEY_PATTERNS:
+        if re.search(pattern, clean):
+            key, confidence = k, conf
+            break
+    return {
+        "key": key,
+        "value": clean,
+        "source": "AI 提取",
+        "confidence": confidence,
+        "engine": ENGINE,
+        "note": NOTE,
+    }
+
+
+_SYS_EXTRACT = (
+    "你是大学生成长助手的画像提取模块。从用户的一句话里提取一条可追溯的画像事实，"
+    "输出 JSON 对象，字段为 key（只能是以下之一：专业背景、已掌握技能、时间约束、"
+    "能力短板、成长方向、补充说明）、value（≤120字，保留用户原意并去掉寒暄）、"
+    "confidence（0-100 整数，表示分类把握）。只输出 JSON。语言为中文。"
+)
+
+
+def extract_profile_fact(text: str) -> dict:
+    """把用户的一句话提取为一条画像事实（key / value / 置信度），供认知中心落库。
+
+    结果恒为「待确认」事实的素材：source 为「AI 提取」，confirmed 由业务层置 False，
+    用户确认后才参与计划生成。规则结果保证结构合法，大模型只负责更自然的分类与改写。
+    """
+    result = _extract_profile_fact_rule(text)
+    if not llm.enabled():
+        return result
+    try:
+        data = llm.chat_json(_SYS_EXTRACT, json.dumps({"text": text[:500]}, ensure_ascii=False), max_tokens=400)
+        key = data.get("key")
+        if isinstance(key, str) and key in FACT_KEYS:
+            result["key"] = key
+        value = data.get("value")
+        if isinstance(value, str) and value.strip():
+            result["value"] = value.strip()[:300]
+        if "confidence" in data:
+            result["confidence"] = _safe_int(data["confidence"], 0, 100, result["confidence"])
+        result["engine"] = llm.ENGINE_NAME
+        result["note"] = llm.LLM_NOTE
+    except Exception:
+        pass
+    return result

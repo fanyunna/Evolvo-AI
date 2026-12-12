@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
+from .m1_profile import m1_router
 from .db import Base, engine, migrate
 from . import llm
 from . import models  # noqa: F401  确保模型在 create_all 前完成注册
@@ -34,6 +35,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+app.include_router(m1_router)
 app.include_router(router)
 
 
