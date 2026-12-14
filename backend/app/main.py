@@ -13,6 +13,7 @@ from . import word_study
 from . import wordbooks
 from . import revision
 from . import learning  # register course learning routes
+from . import profile_docs  # register AI profile document upload/analysis routes
 from .db import Base, engine, migrate
 from . import llm
 from . import models  # noqa: F401  确保模型在 create_all 前完成注册

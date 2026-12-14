@@ -25,6 +25,24 @@ export interface Me {
   profile: Profile
 }
 
+/** AI 认知中心里从本地上传的资料（简历 / 笔记 / 项目资料）及其分析结果。 */
+export interface ProfileDocument {
+  id: number
+  filename: string
+  category: 'resume_note' | 'project' | string
+  category_label: string
+  size: number
+  text_chars: number
+  text_preview: string
+  summary: string
+  engine: string
+  note: string
+  status: string
+  facts: Fact[]
+  created_at: string | null
+  analyzed_at: string | null
+}
+
 export interface GoalAnalysis {
   feasibility: number
   capacity: number
@@ -197,9 +215,35 @@ export interface HomeworkCourse {
   overdue: number
 }
 
+/** 作业科目选项：来自「我的课程」，并补充仅在作业里出现过的科目。 */
+export interface HomeworkSubject {
+  name: string
+  total: number
+  todo: number
+  done: number
+  overdue: number
+  from_course: boolean
+  from_homework: boolean
+}
+
+export interface HomeworkImportItem {
+  course: string
+  title: string
+  due_date: string
+  detail: string
+  priority: string
+  source_file?: string
+}
+
+export interface HomeworkImportPreview {
+  items: HomeworkImportItem[]
+  errors: { filename: string; row: number | null; message: string }[]
+}
+
 export interface HomeworkData {
   items: Homework[]
   courses: HomeworkCourse[]
+  subjects: HomeworkSubject[]
   summary: {
     total: number
     todo: number

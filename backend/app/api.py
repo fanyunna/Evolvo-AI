@@ -1010,6 +1010,8 @@ def _owned_homework(db: Session, user_id: int, homework_id: int) -> Homework:
 @router.get("/homeworks", tags=["作业"])
 def list_homeworks(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """作业列表 + 按科目汇总统计。作业数据独立存储，不侵入目标/任务体系。"""
+    from .models import CourseSpace
+
     today = date.today()
     items = db.scalars(
         select(Homework).where(Homework.user_id == user.id).order_by(Homework.due_date, Homework.id)
@@ -1029,6 +1031,42 @@ def list_homeworks(user: User = Depends(get_current_user), db: Session = Depends
                 c["overdue"] += 1
     courses = sorted(by_course.values(), key=lambda x: (-x["total"], x["course"]))
 
+    # 科目选项与「我的课程」同步：先按我的课程顺序（updated_at desc），
+    # 再补作业里出现但尚未建课程的科目（total desc, name），同名去重。
+    # 没有作业的课程也会出现在 subjects 中（total=0），供筛选、概览和新增/导入使用。
+    spaces = db.scalars(select(CourseSpace).where(
+        CourseSpace.user_id == user.id).order_by(CourseSpace.updated_at.desc())).all()
+    subjects: list[dict] = []
+    seen: set[str] = set()
+    for space in spaces:
+        name = (space.name or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        stats = by_course.get(name, {"total": 0, "todo": 0, "done": 0, "overdue": 0})
+        subjects.append({
+            "name": name,
+            "total": stats["total"],
+            "todo": stats["todo"],
+            "done": stats["done"],
+            "overdue": stats["overdue"],
+            "from_course": True,
+            "from_homework": name in by_course,
+        })
+    for c in courses:
+        if c["course"] in seen:
+            continue
+        seen.add(c["course"])
+        subjects.append({
+            "name": c["course"],
+            "total": c["total"],
+            "todo": c["todo"],
+            "done": c["done"],
+            "overdue": c["overdue"],
+            "from_course": False,
+            "from_homework": True,
+        })
+
     summary = {
         "total": len(rows),
         "todo": sum(1 for r in rows if r["status"] == "todo"),
@@ -1040,6 +1078,7 @@ def list_homeworks(user: User = Depends(get_current_user), db: Session = Depends
     return {
         "items": rows,
         "courses": courses,
+        "subjects": subjects,
         "summary": summary,
     }
 

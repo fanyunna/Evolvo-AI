@@ -4,6 +4,14 @@
 
 原型（纯前端演示版）在 `../evolve-ai/`，本目录是接入数据库与真实接口的实现。
 
+## 本次更新（2026-12-14）
+
+根据课程使用反馈做了三处增强，保持原有页面结构与视觉风格：
+
+- **我的课程 · 本地资料**：支持一次选择多个本地文件批量导入（前端按每批 ≤10 个、≤35 MB 分片；单文件 ≤20 MB、单次 ≤20 个 / 60 MB），显示进度并汇总失败原因；原单文件接口保留兼容。新增 `POST /api/courses/{course_id}/files/batch`。
+- **AI 认知中心**：移除写死的演示文件（原「简历_小林.pdf」「学习笔记_第3周.md」等），改为真正从本地选择简历 / 笔记 / 项目资料并真实抽取正文；未配置大模型时用本地规则从原文诚实提取，配置 `DEEPSEEK_API_KEY` 后自动调用 DeepSeek 分析，失败自动降级，并可随时「重新分析」。资料通过 `document_id` 关联画像事实，重新分析 / 删除资料会同步维护事实。新增 `GET/POST /api/profile/documents`、`POST /api/profile/documents/{id}/reanalyze`、`POST /api/profile/reanalyze`、`DELETE /api/profile/documents/{id}`。
+- **作业分类**：筛选下拉、科目概览、新增 / 编辑作业的科目选项与「我的课程」同步（没有作业的课程也会出现）；「分类导入作业」支持一次选择多个 JSON / CSV / XLSX / XLS 文件，解析预览、逐行错误提示、把非课程科目映射到我的课程后按 100 项 / 批导入。`GET /api/homeworks` 新增 `subjects`，新增 `POST /api/homeworks/import/preview`（原 `POST /api/homeworks/import` 保持兼容）。
+
 ## 技术栈
 
 | 层 | 技术 | 说明 |
@@ -45,6 +53,10 @@ v2 的目标是"看起来像个学生会想用的应用"，而不是后台管理
 - **学习工具闭环**：词书页提取生词后可一键生成 7 天艾宾浩斯复习计划（1/2/4/7 天间隔），
   落成真正的目标+路线+任务，因此能进入任务工作台、被番茄钟绑定、完成后数据回流成长分析——
   把原本孤立的「词书导出」接进了成长闭环。另外还有应用导航（24 个常用学习站点）与日历导出。
+- **本地资料与批量导入**：我的课程支持一次选择多个本地文件批量导入课程资料；
+  「作业分类」的科目选项与「我的课程」同步，并支持一次选择多个 JSON / CSV / XLSX / XLS 文件预览后批量导入作业。
+- **AI 认知中心真实资料解析**：上传本地简历 / 笔记 / 项目资料后真实抽取正文（PDF/DOCX/PPTX/TXT/MD/CSV）；
+  未配置大模型时用本地规则提取，配置 Key 后由 DeepSeek 归纳为待确认画像事实，可逐条确认或重新分析。
 
 游戏化数据的计算在 `build_analysis_response()`（`backend/app/api.py`）：
 
@@ -177,6 +189,21 @@ evolve-ai-app/
 | POST | /api/restore | 导入备份（按标题+日期去重，幂等） |
 | POST | /api/review/record | 记录一轮单词翻卡自测结果 |
 
+### 本次新增接口（2026-12-14）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | /api/courses/{course_id}/files/batch | 批量导入课程本地资料（单文件 ≤20 MB，单次 ≤20 个 / 60 MB；单文件问题计入 `failed`，不阻断其他文件） |
+| GET | /api/profile/documents | 已导入资料列表（正文预览、摘要、分析引擎与关联画像事实） |
+| POST | /api/profile/documents | 从本地资料抽取正文并分析（PDF / DOCX / PPTX / TXT / MD / CSV）；生成待确认事实 |
+| POST | /api/profile/documents/{doc_id}/reanalyze | 用当前模型配置重新分析单份资料（无 Key 时本地规则） |
+| POST | /api/profile/reanalyze | 重新分析当前用户全部已导入资料 |
+| DELETE | /api/profile/documents/{doc_id} | 删除资料并清理其关联画像事实 |
+| POST | /api/homeworks/import/preview | 解析 1~20 个 JSON / CSV / XLSX / XLS 作业文件，返回预览项与逐行错误 |
+| GET | /api/homeworks | 原有字段不变，新增 `subjects`（我的课程 + 仅作业科目，用于筛选、概览与新增/导入） |
+
+> 完整接口以运行后的 `/docs`（OpenAPI）为准。`POST /api/homeworks/import` 保持兼容并支持可选 `priority`。
+
 ## 测试
 
 ```bash
@@ -184,8 +211,23 @@ python run.py                       # 另开一个终端
 python -m backend.tests.test_api
 ```
 
-当前 24 条用例全部通过，覆盖：注册/登录/鉴权、画像增改删、目标校验、
-路线生成与幂等、任务状态流转、成果评价、计划调整与版本递增、**越权访问与数据隔离**。
+接口冒烟 `test_api.py` 覆盖：注册/登录/鉴权、画像增改删、目标校验、路线生成与幂等、
+任务状态流转、成果评价、计划调整与版本递增、**越权访问与数据隔离**。
+
+本次新增/相关回归（除标注外使用隔离临时库，直接运行即可）：
+
+```bash
+python -m backend.tests.test_course_files_batch   # 课程资料批量导入
+python -m backend.tests.test_profile_docs         # AI 认知资料抽取 / 规则与 LLM mock / 重分析 / 删除
+python -m backend.tests.test_homework_import      # 科目同步 + 多文件导入预览/写入
+python -m backend.tests.test_revision             # 角色、偏好、旧导入接口兼容
+python -m backend.tests.test_learning_workflow
+python -m backend.tests.test_integrity_fixes
+```
+
+> 在受限 Windows 沙箱里，部分既有测试使用的 `tempfile.TemporaryDirectory()` 可能因 0700 目录权限报错
+> （与业务代码无关）；普通终端或把 `TEMP/TMP` 指向可写目录即可。需要服务的接口回归
+> `test_homeworks.py` / `test_new_features.py` / `test_task_categories.py` 仍按原方式先启动 `run.py`。
 
 ## AI 双引擎：规则引擎 + DeepSeek 大模型
 
@@ -214,11 +256,13 @@ answer_question(...)       # AI 助手自由问答（新增）
 
 ## 已知边界（写文档时要如实写）
 
-1. 文件上传只登记文件名与摘要，**没有做真实的 PDF / DOCX 文本抽取**。
+1. **我的课程 → 本地资料**只保存原文件，不做自动文本抽取；**AI 认知中心**上传的资料会真实抽取正文
+   （PDF / DOCX / PPTX / TXT / MD / CSV），扫描版 PDF 需先做 OCR。任务成果提交仍只存文本与文件名。
 2. 未配置 Key 时为规则引擎，输出确定性但不懂语义；配 Key 后为 DeepSeek 大模型，需联网且消耗额度。
+   AI 认知中心在未配置 Key 时只从原文抽取明确写出的字段，并明确提示「本地规则」；不会编造经历或技能。
 3. 数据库为 SQLite，单文件、无并发压力设计；换 PostgreSQL 需改 `db.py` 一行连接串。
 4. 无刷新令牌，JWT 有效期 7 天，过期需重新登录。
-5. 未接入对象存储，成果只存文本说明。
+5. 未接入对象存储，成果只存文本说明；AI 认知中心上传的资料与正文也未纳入 `/api/backup` 备份范围。
 
 ## 下一步
 

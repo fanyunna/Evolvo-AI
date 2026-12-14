@@ -60,9 +60,31 @@ class ProfileFact(Base):
     value = Column(Text, nullable=False)
     source = Column(String(60), nullable=False, default="对话采集")
     confirmed = Column(Boolean, default=False, nullable=False)
+    # 关联到 profile_documents.id；仅为普通整数列，重分析/删除资料时按它清理事实。
+    document_id = Column(Integer, nullable=True, index=True)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
 
     user = relationship("User", back_populates="facts")
+
+
+class ProfileDocument(Base):
+    """AI 认知中心里从本地上传的资料：保存正文、分析结果与引擎信息。"""
+
+    __tablename__ = "profile_documents"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    filename = Column(String(200), nullable=False, default="")
+    category = Column(String(20), nullable=False, default="resume_note")
+    size = Column(Integer, nullable=False, default=0)
+    text = Column(Text, nullable=False, default="")
+    text_chars = Column(Integer, nullable=False, default=0)
+    summary = Column(Text, nullable=False, default="")
+    engine = Column(String(30), nullable=False, default="rule-based")
+    note = Column(Text, nullable=False, default="")
+    analysis = Column(JSON, default=dict)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    analyzed_at = Column(DateTime, nullable=True)
 
 
 class Goal(Base):
@@ -216,6 +238,7 @@ __all__ = [
     "User",
     "UserProfile",
     "ProfileFact",
+    "ProfileDocument",
     "Goal",
     "Plan",
     "PlanAdjustment",

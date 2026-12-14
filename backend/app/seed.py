@@ -12,14 +12,21 @@ from sqlalchemy import delete, select
 
 from .db import Base, SessionLocal, engine, migrate
 from .models import (
+    CoursePractice,
+    CourseSpace,
     Evaluation,
     Exam,
     Goal,
     Homework,
+    LearningRecord,
+    LearningTurn,
     Milestone,
     Plan,
+    PracticeAttempt,
+    ProfileDocument,
     ProfileFact,
     ProgressLog,
+    StudySchedule,
     Submission,
     Task,
     User,
@@ -52,7 +59,21 @@ def run() -> None:
             db.execute(delete(Homework).where(Homework.user_id == old.id))
             db.execute(delete(Exam).where(Exam.user_id == old.id))
             db.execute(delete(ProfileFact).where(ProfileFact.user_id == old.id))
+            db.execute(delete(ProfileDocument).where(ProfileDocument.user_id == old.id))
             db.execute(delete(ProgressLog).where(ProgressLog.user_id == old.id))
+            db.execute(delete(StudySchedule).where(StudySchedule.user_id == old.id))
+            # 课程空间及其学习记录：重新初始化演示数据时一并清理，避免残留旧课程
+            course_ids = [c.id for c in db.scalars(
+                select(CourseSpace).where(CourseSpace.user_id == old.id)).all()]
+            if course_ids:
+                practice_ids = [p.id for p in db.scalars(
+                    select(CoursePractice).where(CoursePractice.course_id.in_(course_ids))).all()]
+                if practice_ids:
+                    db.execute(delete(PracticeAttempt).where(PracticeAttempt.practice_id.in_(practice_ids)))
+                db.execute(delete(CoursePractice).where(CoursePractice.course_id.in_(course_ids)))
+                db.execute(delete(LearningRecord).where(LearningRecord.course_id.in_(course_ids)))
+                db.execute(delete(LearningTurn).where(LearningTurn.course_id.in_(course_ids)))
+                db.execute(delete(CourseSpace).where(CourseSpace.id.in_(course_ids)))
             db.delete(old)
             db.commit()
 
@@ -76,6 +97,20 @@ def run() -> None:
             interests=["AI 应用开发", "后端工程", "个人项目"],
             weekly_hours=10,
         ))
+
+        # 演示课程：与下方作业科目保持一致，其中「软件工程」暂无作业，
+        # 用于演示「作业分类的科目与我的课程同步」（即使某门课还没有作业也会出现在下拉里）。
+        demo_courses = [
+            ("高等数学", "极限与连续、导数与微分、导数应用。"),
+            ("线性代数", "矩阵运算、线性方程组、特征值与特征向量。"),
+            ("大学英语", "Unit 3 听力与写作训练。"),
+            ("数据结构", "线性表、栈与队列、树与二叉树、图。"),
+            ("计算机组成原理", "存储器层次结构、指令系统与 CPU。"),
+            ("软件工程", "需求分析、系统设计、测试与项目管理。"),
+        ]
+        for name, materials in demo_courses:
+            db.add(CourseSpace(user_id=user.id, name=name, materials=materials))
+        db.flush()
 
         facts = [
             ("专业背景", "计算机科学与技术 · 大三", "对话采集", True),

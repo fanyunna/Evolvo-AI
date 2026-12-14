@@ -9,9 +9,12 @@ import type {
   Goal,
   Homework,
   HomeworkData,
+  HomeworkImportItem,
+  HomeworkImportPreview,
   Me,
   Plan,
   Profile,
+  ProfileDocument,
   Suggestion,
   Task,
   TodayData,
@@ -74,6 +77,25 @@ export const api = {
     request<Fact>(`/profile/facts/${id}`, { method: 'PATCH', body: body(patch) }),
 
   deleteFact: (id: number) => request<{ ok: boolean }>(`/profile/facts/${id}`, { method: 'DELETE' }),
+
+  // AI 认知中心：本地资料上传、解析与重新分析（接入大模型后自动走语义分析）
+  profileDocuments: () => request<ProfileDocument[]>('/profile/documents'),
+
+  uploadProfileDocument: (filename: string, data: string, category: 'resume_note' | 'project') =>
+    request<ProfileDocument>('/profile/documents', {
+      method: 'POST', body: body({ filename, data, category }),
+    }),
+
+  reanalyzeProfileDocument: (id: number) =>
+    request<ProfileDocument>(`/profile/documents/${id}/reanalyze`, { method: 'POST' }),
+
+  reanalyzeProfileDocuments: () =>
+    request<{ analyzed: number; engine: string; documents: ProfileDocument[] }>(
+      '/profile/reanalyze', { method: 'POST' },
+    ),
+
+  deleteProfileDocument: (id: number) =>
+    request<{ ok: boolean; removed_facts: number }>(`/profile/documents/${id}`, { method: 'DELETE' }),
 
   goals: () => request<Goal[]>('/goals'),
 
@@ -143,6 +165,17 @@ export const api = {
   }) => request<Homework>(`/homeworks/${id}`, { method: 'PATCH', body: body(patch) }),
 
   deleteHomework: (id: number) => request<{ ok: boolean }>(`/homeworks/${id}`, { method: 'DELETE' }),
+
+  // 作业批量导入：先解析预览（支持多个 JSON / CSV / Excel），核对后再确认写入
+  previewHomeworkImport: (files: { filename: string; data: string }[], defaultCourse = '') =>
+    request<HomeworkImportPreview>('/homeworks/import/preview', {
+      method: 'POST', body: body({ files, default_course: defaultCourse }),
+    }),
+
+  importHomeworks: (items: HomeworkImportItem[]) =>
+    request<{ created: number; skipped: number }>('/homeworks/import', {
+      method: 'POST', body: body({ items }),
+    }),
 
   today: () => request<TodayData>('/today'),
 

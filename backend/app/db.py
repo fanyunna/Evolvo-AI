@@ -33,6 +33,12 @@ def migrate():
     if "word_progress" in insp.get_table_names() and "cursor" not in {c["name"] for c in insp.get_columns("word_progress")}:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE word_progress ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0"))
+    if "profile_facts" in insp.get_table_names():
+        if "document_id" not in {c["name"] for c in insp.get_columns("profile_facts")}:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE profile_facts ADD COLUMN document_id INTEGER"))
+        with engine.begin() as conn:
+            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_profile_facts_document_id ON profile_facts (document_id)"))
     if "tasks" not in insp.get_table_names():
         return
     cols = {c["name"] for c in insp.get_columns("tasks")}

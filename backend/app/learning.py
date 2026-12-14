@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 import base64
+import pathlib
 from datetime import date, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -380,8 +381,58 @@ def finish_learning(course_id: int, record_id: int, payload: FinishInput,
     db.expire_all()
     return {"ok": True, "already_finished": False}
 
+ALLOWED_ATTACHMENT_EXTENSIONS = {".pdf", ".txt", ".docx", ".pptx", ".xlsx", ".png", ".jpg", ".jpeg"}
+MAX_ATTACHMENT_FILENAME_LENGTH = 200
+MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+MAX_BATCH_FILES = 20
+MAX_BATCH_TOTAL_BYTES = 60 * 1024 * 1024
+# base64 编码后约为原文的 4/3；先卡请求文本总大小，避免大量坏编码绕过解码后的大小检查。
+MAX_BATCH_ENCODED_BYTES = 84 * 1024 * 1024
+ATTACHMENT_TYPE_ERROR = "支持 PDF、TXT、Office 文档和 PNG/JPEG 图片"
+ATTACHMENT_CONTENT_ERROR = "文件为空、损坏或超过20 MB"
+
+
+class AttachmentRejected(ValueError):
+    """单个附件校验失败；message 是可直接展示的中文原因。"""
+
+
+def clean_attachment_filename(filename: str) -> str:
+    """去掉客户端可能带上的路径，只保留文件名。"""
+    return filename.replace("\\", "/").split("/")[-1].strip()
+
+
+def validate_attachment_filename(filename: str) -> str:
+    if len(filename) > MAX_ATTACHMENT_FILENAME_LENGTH:
+        raise AttachmentRejected(f"文件名过长，最多 {MAX_ATTACHMENT_FILENAME_LENGTH} 个字符")
+    name = clean_attachment_filename(filename)
+    extension = pathlib.Path(name).suffix.lower()
+    if not name or extension not in ALLOWED_ATTACHMENT_EXTENSIONS:
+        raise AttachmentRejected(ATTACHMENT_TYPE_ERROR)
+    return name
+
+
+def validate_attachment_bytes(raw: bytes) -> None:
+    if not raw or len(raw) > MAX_ATTACHMENT_BYTES:
+        raise AttachmentRejected(ATTACHMENT_CONTENT_ERROR)
+
+
+def decode_attachment_data(data: str) -> bytes:
+    try:
+        return base64.b64decode(data, validate=True)
+    except Exception:
+        raise AttachmentRejected(ATTACHMENT_CONTENT_ERROR) from None
+
+
+def parse_attachment(filename: str, data: str) -> tuple[str, bytes]:
+    """单文件与批量接口共用的校验/解析：文件名、扩展名、base64 与 20 MB 上限。"""
+    name = validate_attachment_filename(filename)
+    raw = decode_attachment_data(data)
+    validate_attachment_bytes(raw)
+    return name, raw
+
+
 class AttachmentInput(BaseModel):
-    filename: str = Field(min_length=1, max_length=200)
+    filename: str = Field(min_length=1, max_length=MAX_ATTACHMENT_FILENAME_LENGTH)
     data: str = Field(max_length=28000000)
 
 
@@ -389,24 +440,99 @@ class AttachmentInput(BaseModel):
 def add_course_file(course_id: int, payload: AttachmentInput,
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     owned_course(course_id, user, db)
-    import pathlib
-    filename = payload.filename.replace("\\", "/").split("/")[-1].strip()
-    extension = pathlib.Path(filename).suffix.lower()
-    allowed = {".pdf", ".txt", ".docx", ".pptx", ".xlsx", ".png", ".jpg", ".jpeg"}
-    if not filename or extension not in allowed:
-        raise HTTPException(422, "支持 PDF、TXT、Office 文档和 PNG/JPEG 图片")
     try:
-        raw = base64.b64decode(payload.data, validate=True)
-        if not raw or len(raw) > 20 * 1024 * 1024:
-            raise ValueError()
-    except Exception:
-        raise HTTPException(422, "文件为空、损坏或超过20 MB")
+        filename, raw = parse_attachment(payload.filename, payload.data)
+    except AttachmentRejected as error:
+        raise HTTPException(422, str(error)) from None
     record = LearningRecord(course_id=course_id, kind="attachment",
                             data={"filename": filename, "size": len(raw), "data": payload.data})
     db.add(record)
     db.commit()
     db.refresh(record)
     return {"id": record.id, "filename": filename, "size": len(raw)}
+
+
+class BatchAttachmentInput(BaseModel):
+    """批量导入请求体：files 为 [{"filename": str, "data": base64 str}, ...]。
+
+    逐项字段放宽接收，便于把单个文件的问题收集到 failed；结构性问题
+    （数量、字段类型、总大小）统一转成中文 422；某个文件内容本身的问题
+    （非法 base64、空文件、超 20 MB、扩展名不支持）只记入 failed，不阻断同批其他文件。
+    """
+    files: Any = None
+
+
+def batch_attachment_items(payload) -> list[tuple[str, str]]:
+    """结构校验：files 数量、元素类型与字段类型；通过后返回 (filename, data)。"""
+    raw_files = payload.get("files") if isinstance(payload, dict) else getattr(payload, "files", None)
+    if raw_files is None:
+        raise HTTPException(422, "files 不能为空，请至少选择 1 个文件")
+    if isinstance(raw_files, (str, bytes)) or not isinstance(raw_files, (list, tuple)):
+        raise HTTPException(422, "files 必须是文件数组，每项包含 filename 和 data")
+    if not raw_files:
+        raise HTTPException(422, "files 不能为空，请至少选择 1 个文件")
+    if len(raw_files) > MAX_BATCH_FILES:
+        raise HTTPException(422, f"单次最多导入 {MAX_BATCH_FILES} 个文件，请分批导入")
+    items = []
+    for index, item in enumerate(raw_files, start=1):
+        if isinstance(item, BaseModel):
+            item = item.model_dump()
+        if not isinstance(item, dict):
+            raise HTTPException(422, f"第 {index} 个文件格式不正确，应为包含 filename 和 data 的对象")
+        filename = item.get("filename")
+        data = item.get("data")
+        if not isinstance(filename, str):
+            raise HTTPException(422, f"第 {index} 个文件的 filename 非法，需为字符串")
+        if not isinstance(data, str):
+            shown = clean_attachment_filename(filename) or filename
+            raise HTTPException(422, f"第 {index} 个文件「{shown}」的 data 非法，需为 base64 字符串")
+        items.append((filename, data))
+    return items
+
+
+@router.post("/courses/{course_id}/files/batch")
+def add_course_files_batch(course_id: int, payload: BatchAttachmentInput,
+                           user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """批量导入课程资料：结构问题整体 422，单文件问题收集到 failed，成功项同一事务提交。"""
+    owned_course(course_id, user, db)
+    items = batch_attachment_items(payload)
+    if sum(len(data) for _, data in items) > MAX_BATCH_ENCODED_BYTES:
+        limit = MAX_BATCH_TOTAL_BYTES / (1024 * 1024)
+        raise HTTPException(422, f"单次导入的文件总大小不能超过 {limit:g} MB，请分批导入")
+    decoded = []
+    total = 0
+    for filename, data in items:
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except Exception:
+            # 单个文件编码坏了只影响它自己，交给下面的 failed 汇总，不整批失败。
+            decoded.append((filename, data, None))
+            continue
+        total += len(raw)
+        if total > MAX_BATCH_TOTAL_BYTES:
+            limit = MAX_BATCH_TOTAL_BYTES / (1024 * 1024)
+            raise HTTPException(422, f"单次导入的文件总大小不能超过 {limit:g} MB，请分批导入")
+        decoded.append((filename, data, raw))
+    pending = []
+    failed = []
+    for filename, data, raw in decoded:
+        shown = clean_attachment_filename(filename) or filename
+        try:
+            name = validate_attachment_filename(filename)
+            if raw is None:
+                raise AttachmentRejected(ATTACHMENT_CONTENT_ERROR)
+            validate_attachment_bytes(raw)
+        except AttachmentRejected as error:
+            failed.append({"filename": shown, "reason": str(error)})
+            continue
+        record = LearningRecord(course_id=course_id, kind="attachment",
+                                data={"filename": name, "size": len(raw), "data": data})
+        pending.append((record, name, len(raw)))
+    if pending:
+        db.add_all([record for record, _, _ in pending])
+        db.commit()
+    added = [{"id": record.id, "filename": name, "size": size} for record, name, size in pending]
+    return {"added": added, "failed": failed, "count": len(added)}
 
 
 @router.get("/courses/{course_id}/files")
