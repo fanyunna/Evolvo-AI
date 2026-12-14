@@ -1,3 +1,5 @@
+import { revisionRequest } from './RevisionPanels'
+import WordBooks from './WordBooks'
 import { useState } from 'react'
 import type { PageProps } from '../App'
 import Icon from '../components/Icon'
@@ -29,7 +31,9 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
       setWords(res.words)
       if (!res.words.length) toast('没提取到生词，试试更长的文本')
       else {
-        saveWordBank(res.words)
+        const book = await revisionRequest('/wordbooks', 'POST', { name: '文本提取词书', words: res.words, source: '英文文本' })
+        await revisionRequest('/wordbooks/' + book.id + '/select', 'PUT')
+        window.dispatchEvent(new Event('wordbook-selected'))
         toast(`提取到 ${res.count} 个生词，可到「单词卡片」自测`)
       }
     } catch {
@@ -79,8 +83,8 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
     <div className="wrap" style={{ maxWidth: 1000 }}>
       <div className="page-head">
         <div>
-          <h1>词书生成 📖</h1>
-          <div className="sub">粘贴英文 → 提取生词 → 导入「不背单词」自制词书。单向集成，不读取外部 App 数据。</div>
+          <h1>单词学习</h1>
+          <div className="sub">导入词书或从英文文本整理单词，保存后开始复习。</div>
         </div>
         <div style={{ display: 'flex', gap: 9 }}>
           <a className="btn btn-soft" href={BUBEI_HOME} target="_blank" rel="noopener noreferrer">
@@ -93,7 +97,7 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
         </div>
       </div>
 
-      <div className="vocab-grid">
+      <WordBooks /><div className="vocab-grid">
         {/* 输入区 */}
         <div className="card card-pad">
           <div className="card-head">
@@ -198,3 +202,5 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
     </div>
   )
 }
+
+

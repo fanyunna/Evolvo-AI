@@ -27,9 +27,11 @@ export const setToken = (t: string | null) => {
 }
 
 export class ApiError extends Error {
+  detail: string
   status: number
   constructor(status: number, message: string) {
     super(message)
+    this.detail = message
     this.status = status
   }
 }

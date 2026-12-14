@@ -24,6 +24,15 @@ class Base(DeclarativeBase):
 def migrate():
     """轻量幂等迁移：为旧库补上新增列，避免 create_all 对已存在的表无效。"""
     insp = inspect(engine)
+    if "users" in insp.get_table_names() and "role" not in {c["name"] for c in insp.get_columns("users")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE users ADD COLUMN role VARCHAR(20) NOT NULL DEFAULT 'user'"))
+    if "word_books" in insp.get_table_names() and "translations" not in {c["name"] for c in insp.get_columns("word_books")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE word_books ADD COLUMN translations JSON NOT NULL DEFAULT '{}'"))
+    if "word_progress" in insp.get_table_names() and "cursor" not in {c["name"] for c in insp.get_columns("word_progress")}:
+        with engine.begin() as conn:
+            conn.execute(text("ALTER TABLE word_progress ADD COLUMN cursor INTEGER NOT NULL DEFAULT 0"))
     if "tasks" not in insp.get_table_names():
         return
     cols = {c["name"] for c in insp.get_columns("tasks")}
@@ -39,3 +48,6 @@ def get_db():
         yield db
     finally:
         db.close()
+
+
+

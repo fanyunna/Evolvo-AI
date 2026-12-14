@@ -1,3 +1,4 @@
+import TodayLearning from './TodayLearning'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { PageProps } from '../App'
 import Icon from '../components/Icon'
@@ -102,7 +103,7 @@ export default function TodayPage({ me, go }: PageProps) {
   }
 
   return (
-    <div className="wrap">
+    <div className="wrap">< TodayLearning open={() => go('courses')} />
       <div className="page-head">
         <div>
           <h1>今天 {greet()}，{me.name} ☀️</h1>
@@ -171,3 +172,5 @@ function greet() {
   if (h < 18) return '下午好'
   return '晚上好'
 }
+
+

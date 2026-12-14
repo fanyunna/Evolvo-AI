@@ -1,3 +1,4 @@
+import { AdminPanel } from './pages/RevisionPanels'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import Icon from './components/Icon'
 import { Loading, ToastHost } from './components/ui'
@@ -18,9 +19,10 @@ import ReviewPage from './pages/Review'
 import VocabPage from './pages/Vocab'
 import AppsPage from './pages/Apps'
 import AnalysisPage from './pages/Analysis'
+import CoursesPage from './pages/Courses'
 import SettingsPage from './pages/Settings'
 
-export type Route = 'today' | 'home' | 'profile' | 'goals' | 'roadmap' | 'board' | 'focus' | 'homeworks' | 'exams' | 'weekly' | 'vocab' | 'review' | 'apps' | 'analysis' | 'settings'
+export type Route = 'admin' | 'courses' | 'today' | 'home' | 'profile' | 'goals' | 'roadmap' | 'board' | 'focus' | 'homeworks' | 'exams' | 'weekly' | 'vocab' | 'review' | 'apps' | 'analysis' | 'settings'
 
 export interface PageProps {
   me: Me
@@ -31,31 +33,32 @@ export interface PageProps {
   go: (r: Route) => void
 }
 
-const ROUTES: Route[] = ['today', 'home', 'profile', 'goals', 'roadmap', 'board', 'focus', 'homeworks', 'exams', 'weekly', 'vocab', 'review', 'apps', 'analysis', 'settings']
+const ROUTES: Route[] = ['admin','courses', 'today', 'home', 'profile', 'goals', 'roadmap', 'board', 'focus', 'homeworks', 'exams', 'weekly', 'vocab', 'review', 'apps', 'analysis', 'settings']
 
 const NAV: ({ group: string } | { route: Route; emoji: string; label: string })[] = [
   { route: 'today', emoji: '☀️', label: '今日聚焦' },
+  { route: 'courses', emoji: '📚', label: '我的课程' },
   { group: '成长主线' },
   { route: 'home', emoji: '🏡', label: '首页总览' },
   { route: 'profile', emoji: '🧠', label: 'AI 认知中心' },
   { route: 'goals', emoji: '🎯', label: '我的目标' },
-  { route: 'roadmap', emoji: '🗺️', label: '成长路线' },
+  { route: 'roadmap', emoji: '🗺️', label: '成长计划' },
   { group: '执行与反馈' },
-  { route: 'board', emoji: '📋', label: '任务工作台' },
+
   { route: 'focus', emoji: '🍅', label: '专注番茄钟' },
   { route: 'homeworks', emoji: '📚', label: '作业分类' },
   { route: 'exams', emoji: '🏆', label: '考试与成绩' },
   { route: 'analysis', emoji: '📊', label: '成长分析' },
   { route: 'weekly', emoji: '📰', label: '学习周报' },
   { group: '效率工具' },
-  { route: 'vocab', emoji: '📖', label: '词书生成' },
-  { route: 'review', emoji: '🃏', label: '单词卡片' },
+  { route: 'vocab', emoji: '📖', label: '单词学习' },
+
   { route: 'apps', emoji: '🔗', label: '应用导航' },
   { group: '其他' },
   { route: 'settings', emoji: '⚙️', label: '设置' },
 ]
 
-const TIPS: Record<Route, string> = {
+const TIPS: Record<Route, string> = { admin: '按角色管理账号。', courses: '每门课的资料、进度和问题分别保存。',
   today: '这里汇总了所有到期和逾期的事项。先清掉红色的逾期项，再按今天截止的顺序做。',
   home: '先做最接近截止的那一项，别的都往后放。要我帮你排顺序吗？',
   profile: '画像里标了「AI 推断」又没确认的，不会参与计划生成。这条规则别删。',
@@ -73,7 +76,7 @@ const TIPS: Record<Route, string> = {
   settings: '数据在服务端，换个浏览器登录同一账号还在。',
 }
 
-const QUESTIONS: Record<Route, string[]> = {
+const QUESTIONS: Record<Route, string[]> = { admin: [], courses: ['如何整理课程资料'],
   today: ['今天先做哪个', '有多少逾期的'],
   home: ['今天先做哪个', '我进度正常吗'],
   profile: ['推断的依据是什么', '画像还缺什么'],
@@ -169,19 +172,19 @@ export default function App() {
   }
 
   const props: PageProps = { me, goals, activeId, setActiveId, reload, go }
-  const pages: Record<Route, JSX.Element> = {
+  const pages: Record<Route, JSX.Element> = { admin: me.role === 'admin' ? <AdminPanel /> : <p>需要管理员权限</p>, courses: <CoursesPage />,
     today: <TodayPage {...props} />,
     home: <Home {...props} />,
     profile: <ProfilePage {...props} />,
     goals: <GoalsPage {...props} />,
-    roadmap: <RoadmapPage {...props} />,
-    board: <BoardPage {...props} />,
+    roadmap: <><RoadmapPage {...props} /><BoardPage {...props} /></>,
+    board: <><RoadmapPage {...props} /><BoardPage {...props} /></>,
     focus: <FocusPage {...props} />,
     homeworks: <HomeworksPage {...props} />,
     exams: <ExamsPage {...props} />,
     weekly: <WeeklyPage {...props} />,
-    vocab: <VocabPage {...props} />,
-    review: <ReviewPage {...props} />,
+    vocab: <><ReviewPage {...props} /><VocabPage {...props} /></>,
+    review: <><ReviewPage {...props} /><VocabPage {...props} /></>,
     apps: <AppsPage {...props} />,
     analysis: <AnalysisPage {...props} />,
     settings: <SettingsPage {...props} />,
@@ -194,15 +197,15 @@ export default function App() {
       <div className="app">
         <aside className="sidebar">
           <div className="brand">
-            <div className="brand-mark">E</div>
+            <div className="brand-mark">知</div>
             <div className="brand-text">
-              <strong>Evolve AI</strong>
-              <span>大学生成长助手</span>
+              <strong>知伴</strong>
+              <span>全科目学习助手</span>
             </div>
           </div>
 
           <nav className="nav">
-            {NAV.map((n, i) =>
+            {[...NAV, ...(me.role === 'admin' ? [{ route: 'admin' as Route, emoji: '⚙', label: '管理员控制台' }] : [])].map((n, i) =>
               'group' in n ? (
                 <div className="nav-label" key={`g${i}`}>
                   {n.group}
@@ -213,7 +216,7 @@ export default function App() {
                   className={`nav-item${route === n.route ? ' active' : ''}`}
                   onClick={() => go(n.route)}
                 >
-                  <span className="emo">{n.emoji}</span>
+
                   <span>{n.label}</span>
                   {n.route === 'board' && pending > 0 && <span className="badge">{pending}</span>}
                 </button>
@@ -494,3 +497,7 @@ function Rail({
     </aside>
   )
 }
+
+
+
+

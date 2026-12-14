@@ -23,6 +23,7 @@ class User(Base):
     __tablename__ = "users"
 
     id = Column(Integer, primary_key=True)
+    role = Column(String(20), default="user", nullable=False)
     email = Column(String(120), unique=True, nullable=False, index=True)
     name = Column(String(60), nullable=False)
     password_hash = Column(String(200), nullable=False)
@@ -226,3 +227,114 @@ __all__ = [
     "Homework",
     "Exam",
 ]
+
+class CourseSpace(Base):
+    __tablename__ = "course_spaces"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    materials = Column(Text, default="", nullable=False)
+    progress = Column(Text, default="", nullable=False)
+    questions = Column(Text, default="", nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+class LearningTurn(Base):
+    __tablename__ = "learning_turns"
+
+    id = Column(Integer, primary_key=True)
+    course_id = Column(Integer, ForeignKey("course_spaces.id"), nullable=False, index=True)
+    question = Column(Text, nullable=False)
+    attempt = Column(Text, nullable=False)
+    mode = Column(String(30), nullable=False)
+    answer = Column(Text, nullable=False)
+    sources = Column(JSON, default=list)
+    correction = Column(Text, default="", nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+class LearningRecord(Base):
+    __tablename__ = "learning_records"
+
+    id = Column(Integer, primary_key=True)
+    course_id = Column(Integer, ForeignKey("course_spaces.id"), nullable=False, index=True)
+    kind = Column(String(30), nullable=False)
+    data = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+class StudySchedule(Base):
+    __tablename__ = "study_schedules"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    data = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class WordBook(Base):
+    translations = Column(JSON, default=dict, nullable=False)
+    __tablename__ = "word_books"
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    words = Column(JSON, nullable=False)
+    source = Column(String(200), default="", nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class CoursePractice(Base):
+    __tablename__ = "course_practices"
+    id = Column(Integer, primary_key=True)
+    course_id = Column(Integer, ForeignKey("course_spaces.id"), nullable=False, index=True)
+    question = Column(Text, nullable=False)
+    options = Column(JSON, nullable=False)
+    correct = Column(Integer, nullable=False)
+    explanation = Column(Text, nullable=False)
+    sources = Column(JSON, nullable=False)
+    due_date = Column(Date, default=date.today, nullable=False)
+    interval = Column(Integer, default=0, nullable=False)
+    version = Column(Integer, default=0, nullable=False)
+
+
+class PracticeAttempt(Base):
+    __tablename__ = "practice_attempts"
+    __table_args__ = (UniqueConstraint("practice_id", "request_id"),)
+    id = Column(Integer, primary_key=True)
+    practice_id = Column(Integer, ForeignKey("course_practices.id"), nullable=False, index=True)
+    request_id = Column(String(80), nullable=False)
+    result = Column(JSON, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+class WordProgress(Base):
+    cursor = Column(Integer, default=0, nullable=False)
+    __tablename__ = "word_progress"
+    book_id = Column(Integer, ForeignKey("word_books.id"), primary_key=True)
+    states = Column(JSON, default=dict, nullable=False)
+    version = Column(Integer, default=0, nullable=False)
+
+
+class WordSelection(Base):
+    __tablename__ = "word_selection"
+    user_id = Column(Integer, ForeignKey("users.id"), primary_key=True)
+    book_id = Column(Integer, nullable=False)
+
+
+class WordReceipt(Base):
+    __tablename__ = "word_receipts"
+    __table_args__ = (UniqueConstraint("user_id", "request_id"), UniqueConstraint("user_id", "reward_key"))
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    book_id = Column(Integer, nullable=False)
+    request_id = Column(String(80), nullable=False)
+    reward_key = Column(String(120), nullable=True)
+    result = Column(JSON, nullable=False)
+    day = Column(Date, default=date.today, nullable=False)
+
+class RestoreReference(Base):
+    __tablename__ = "restore_references"
+    __table_args__ = (UniqueConstraint("user_id", "namespace", "kind", "source_id"),)
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    namespace = Column(String(80), nullable=False)
+    kind = Column(String(30), nullable=False)
+    source_id = Column(Integer, nullable=False)
+    target_id = Column(Integer, nullable=False)
+

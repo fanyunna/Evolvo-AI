@@ -80,7 +80,7 @@ def run():
 
     # 复习记录
     status, data = call("POST", "/api/review/record", {"total": 10, "known": 6, "fuzzy": 3, "forgot": 1})
-    check(status == 200 and data["points_earned"] == 2, "复习记录 +2 积分（10词/5）")
+    check(status == 200 and data["points_earned"] == 0, "旧汇总接口不发积分，积分由逐词作答产生")
 
     # 备份导出
     status, backup = call("GET", "/api/backup")
@@ -106,3 +106,4 @@ def run():
 
 if __name__ == "__main__":
     run()
+

@@ -18,6 +18,7 @@ export interface Profile {
 }
 
 export interface Me {
+  role?: string
   id: number
   name: string
   email: string
@@ -285,3 +286,4 @@ export interface WeeklyReport {
   daily: { date: string; count: number }[]
   highlights: string[]
 }
+

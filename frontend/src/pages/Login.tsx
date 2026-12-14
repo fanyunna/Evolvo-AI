@@ -82,8 +82,8 @@ export default function Login({ onDone }: { onDone: () => void | Promise<void> }
               E
             </div>
             <div className="brand-text">
-              <strong style={{ fontSize: 16 }}>Evolve AI</strong>
-              <span>大学生 AI 个人成长助手</span>
+              <strong style={{ fontSize: 16 }}>知伴</strong>
+              <span>全科目 AI 学伴</span>
             </div>
           </div>
 

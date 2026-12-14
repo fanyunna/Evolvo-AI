@@ -1,3 +1,4 @@
+import { HomeworkImport } from './RevisionPanels'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { PageProps } from '../App'
 import Icon from '../components/Icon'
@@ -164,6 +165,7 @@ export default function HomeworksPage({ go }: PageProps) {
         </button>
       </div>
 
+      <HomeworkImport refresh={() => { load() }} />
       {/* 概览统计 */}
       <div className="hw-stats">
         <div className="hw-stat"><b>{s?.total ?? 0}</b><span>全部作业</span></div>
@@ -370,3 +372,4 @@ export default function HomeworksPage({ go }: PageProps) {
     </div>
   )
 }
+

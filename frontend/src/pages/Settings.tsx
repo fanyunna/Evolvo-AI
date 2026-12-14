@@ -169,7 +169,7 @@ export default function SettingsPage({ me, reload }: PageProps) {
             <span className="tag plain">JSON</span>
           </div>
           <p className="muted" style={{ lineHeight: 1.8, fontSize: 12, marginBottom: 12 }}>
-            导出当前账号的全部数据（目标、路线、作业、考试、进度日志），换机器或重装后导入即可恢复。
+            导出当前账号的学习数据（目标、课程文件、作业、考试、练习记录、词书与掌握进度），换机器或重装后导入即可恢复。
             导入按标题+日期去重，重复导入不会产生副本，也不会覆盖现有数据。
           </p>
           <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
@@ -228,3 +228,4 @@ export default function SettingsPage({ me, reload }: PageProps) {
     </div>
   )
 }
+

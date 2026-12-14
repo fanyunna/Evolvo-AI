@@ -1,3 +1,4 @@
+import { PreferencesPanel } from './RevisionPanels'
 import { useState } from 'react'
 import type { PageProps } from '../App'
 import Icon from '../components/Icon'
@@ -77,7 +78,7 @@ export default function ProfilePage({ me, reload }: PageProps) {
   }
 
   return (
-    <div className="wrap">
+    <div className="wrap"><PreferencesPanel />
       <div className="page-head">
         <div>
           <h1>AI 认知中心 🧠</h1>
@@ -404,3 +405,4 @@ function EditProfile({
     </Modal>
   )
 }
+

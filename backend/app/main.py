@@ -8,6 +8,11 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .api import router
+from . import course_study
+from . import word_study
+from . import wordbooks
+from . import revision
+from . import learning  # register course learning routes
 from .db import Base, engine, migrate
 from . import llm
 from . import models  # noqa: F401  确保模型在 create_all 前完成注册
@@ -52,6 +57,8 @@ if DIST.exists():
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
+        if full_path == "api" or full_path.startswith("api/"):
+            return JSONResponse({"detail": "接口不存在，请检查服务版本"}, status_code=404)
         # 只托管构建产物，不允许穿越到 dist 之外
         target = (DIST / full_path).resolve()
         if full_path and target.is_file() and DIST.resolve() in target.parents:
@@ -61,3 +68,8 @@ if DIST.exists():
             # index.html 绝不缓存：否则发版后用户刷新还是旧页面
             return FileResponse(index, headers=NO_CACHE)
         return JSONResponse({"detail": "前端尚未构建"}, status_code=404)
+
+
+
+
+
