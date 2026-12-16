@@ -14,6 +14,7 @@ from .db import Base, SessionLocal, engine, migrate
 from .models import (
     CoursePractice,
     CourseSpace,
+    AIChatMessage,
     Evaluation,
     Exam,
     Goal,
@@ -60,6 +61,7 @@ def run() -> None:
             db.execute(delete(Exam).where(Exam.user_id == old.id))
             db.execute(delete(ProfileFact).where(ProfileFact.user_id == old.id))
             db.execute(delete(ProfileDocument).where(ProfileDocument.user_id == old.id))
+            db.execute(delete(AIChatMessage).where(AIChatMessage.user_id == old.id))
             db.execute(delete(ProgressLog).where(ProgressLog.user_id == old.id))
             db.execute(delete(StudySchedule).where(StudySchedule.user_id == old.id))
             # 课程空间及其学习记录：重新初始化演示数据时一并清理，避免残留旧课程

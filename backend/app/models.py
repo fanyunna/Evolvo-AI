@@ -126,6 +126,8 @@ class PlanAdjustment(Base):
     from_version = Column(Integer, nullable=False)
     to_version = Column(Integer, nullable=False)
     items = Column(JSON, default=list)
+    # 调整前快照：支持预览后的版本恢复，不覆盖真实执行记录。
+    snapshot = Column(JSON, default=dict)
     created_at = Column(Date, default=date.today, nullable=False)
 
     plan = relationship("Plan", back_populates="adjustments")
@@ -158,6 +160,7 @@ class Task(Base):
     due_date = Column(Date, nullable=False)
     status = Column(String(20), default="todo", nullable=False)
     category = Column(String(40), default="未分类", nullable=False, index=True)  # 任务分类，用于工作台分组筛选
+    locked = Column(Boolean, default=False, nullable=False)  # 用户锁定：计划调整时不移动、不压缩
 
     milestone = relationship("Milestone", back_populates="tasks")
     submission = relationship("Submission", back_populates="task", uselist=False, cascade="all, delete-orphan")
@@ -197,6 +200,19 @@ class ProgressLog(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     type = Column(String(20), nullable=False)
     text = Column(String(300), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class AIChatMessage(Base):
+    """AI 学伴对话历史：跨页面、跨刷新保留，供模型理解上下文。"""
+
+    __tablename__ = "ai_chat_messages"
+
+    id = Column(Integer, primary_key=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    role = Column(String(16), nullable=False)  # user / assistant
+    content = Column(Text, nullable=False)
+    engine = Column(String(30), default="rule-based", nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
 
 
@@ -315,6 +331,7 @@ class CoursePractice(Base):
     due_date = Column(Date, default=date.today, nullable=False)
     interval = Column(Integer, default=0, nullable=False)
     version = Column(Integer, default=0, nullable=False)
+    variant_of = Column(Integer, nullable=True, index=True)  # 错题变式题关联的原题 id
 
 
 class PracticeAttempt(Base):

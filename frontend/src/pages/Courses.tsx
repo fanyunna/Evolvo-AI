@@ -16,14 +16,13 @@ interface Course {
   questions: string
 }
 
-type WorkspaceTab = 'files' | 'study' | 'records' | 'tutor'
+type WorkspaceTab = 'files' | 'study' | 'records'
 
 const empty = { name: '', materials: '', progress: '', questions: '' }
 const TABS: { id: WorkspaceTab; step: string; label: string; desc: string }[] = [
   { id: 'files', step: '01', label: '资料库', desc: '导入课件、文档与图片' },
-  { id: 'study', step: '02', label: '问答与诊断', desc: '有据回答 · 出题 · 复习' },
+  { id: 'study', step: '02', label: '期末复习', desc: '资料问答 · 批量出题 · 错题变式' },
   { id: 'records', step: '03', label: '学习记录', desc: '证据 · 错题 · 七天排程' },
-  { id: 'tutor', step: '04', label: 'AI 辅导', desc: '图片题目 · 分步提示' },
 ]
 
 const draftOf = (course: Course) => ({
@@ -127,12 +126,11 @@ export default function CoursesPage() {
         <div className="course-hero-copy">
           <span className="courses-eyebrow">COURSE WORKSPACE · 核心学习闭环</span>
           <h1>我的课程</h1>
-          <p>把课件变成可提问、可练习、可追踪的学习伙伴。每一步都有依据，也有下一步。</p>
+          <p>上传课程资料，生成有原文依据的期末复习题；答错自动加入同考点变式题和复习安排。</p>
           <div className="course-hero-flow" aria-label="课程学习流程">
             <span><b>01</b> 导入资料</span><i>→</i>
-            <span><b>02</b> 有据问答</span><i>→</i>
-            <span><b>03</b> 诊断出题</span><i>→</i>
-            <span><b>04</b> 间隔复习</span>
+            <span><b>02</b> 生成复习题</span><i>→</i>
+            <span><b>03</b> 错题变式与复习</span>
           </div>
         </div>
         <div className="courses-count">
@@ -219,12 +217,12 @@ export default function CoursesPage() {
                   <div>
                     <span className="course-active-tag">当前课程</span>
                     <h2>{draft.name || '未命名课程'}</h2>
-                    <p>按“资料 → 问答与诊断 → 学习记录 → AI 辅导”的顺序推进，一条链路完成学习闭环。</p>
+                    <p>主流程收成三步：导入资料 → 生成期末复习题 → 记录薄弱点并安排复习。</p>
                   </div>
                 </div>
                 <div className="course-workbench-actions">
                   <button className="btn btn-ghost" onClick={() => setTab('files')}>导入资料</button>
-                  <button className="btn btn-primary" onClick={() => setTab('study')}>开始问答</button>
+                  <button className="btn btn-primary" onClick={() => setTab('study')}>期末复习</button>
                 </div>
               </section>
 
@@ -272,17 +270,19 @@ export default function CoursesPage() {
                 {tab === 'files' && <CourseFiles key={'files-' + selected} courseId={selected} />}
                 {tab === 'study' && <CourseStudy key={'study-' + selected} courseId={selected} />}
                 {tab === 'records' && <LearningDesk key={'records-' + selected} courseId={selected} />}
-                {tab === 'tutor' && (
-                  <div className="course-tutor-wrap">
-                    <div className="panel-intro">
-                      <span className="tag primary">补充辅导</span>
-                      <h2>图片题目与分步提示</h2>
-                      <p>上传题目截图或手写草稿，模型先转录、由你核对，再按“提示 / 分步 / 完整解析 / 理解检查”进行辅导。</p>
-                    </div>
-                    <CourseTutor key={'tutor-' + selected} courseId={selected} />
-                  </div>
-                )}
               </section>
+
+              <details className="course-extra-tool">
+                <summary>更多工具：图片题目与分步辅导</summary>
+                <div className="course-tutor-wrap">
+                  <div className="panel-intro">
+                    <span className="tag primary">补充辅导</span>
+                    <h2>图片题目与分步提示</h2>
+                    <p>上传题目截图或手写草稿，模型先转录、由你核对，再按“提示 / 分步 / 完整解析 / 理解检查”进行辅导。</p>
+                  </div>
+                  <CourseTutor key={'tutor-' + selected} courseId={selected} />
+                </div>
+              </details>
             </>
           )}
         </>

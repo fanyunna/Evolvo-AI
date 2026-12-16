@@ -52,6 +52,17 @@ export interface GoalAnalysis {
   suggestions: string[]
   engine: string
   note: string
+  clarification?: GoalClarification
+}
+
+export interface GoalClarification {
+  problem?: string
+  context?: string
+  baseline?: string
+  motivation?: string
+  success_criteria?: string
+  constraints?: string
+  weekly_hours?: number
 }
 
 export interface GoalPlanInfo {
@@ -70,6 +81,7 @@ export interface Goal {
   status: string
   feasibility: number
   analysis: GoalAnalysis
+  clarification?: GoalClarification
   plan?: GoalPlanInfo | null
 }
 
@@ -91,6 +103,7 @@ export interface Task {
   due: string
   status: 'todo' | 'doing' | 'done'
   category: string
+  locked: boolean
   submission: { content: string; file_name: string; at: string } | null
   evaluation: Evaluation | null
   note?: string
@@ -112,6 +125,7 @@ export interface PlanHistory {
   to: number
   items: string[]
   at: string
+  restorable?: boolean
 }
 
 export interface Plan {
@@ -128,6 +142,67 @@ export interface Suggestion {
   title: string
   detail: string
   milestone_id?: number
+}
+
+export interface PlanPreviewSummary {
+  tasks_before: number
+  tasks_after: number
+  moved_tasks: number
+  shortened_tasks: number
+  removed_tasks: number
+  protected_tasks: number
+  hours_before: number
+  hours_after: number
+  remaining_hours_before: number
+  remaining_hours_after: number
+  capacity_hours: number
+  overdue_before: number
+  overdue_after: number
+  within_capacity: boolean
+}
+
+export interface PlanChange {
+  type: 'removed' | 'rescheduled' | 'shortened' | 'both'
+  task_id: number
+  title: string
+  milestone: string
+  before_due: string | null
+  after_due: string | null
+  before_hours: number | null
+  after_hours: number | null
+  reason: string
+}
+
+export interface PlanPreview {
+  current_version: number
+  proposed_version: number
+  selected_keys: string[]
+  summary: PlanPreviewSummary
+  changes: PlanChange[]
+  milestone_changes: {
+    milestone_id: number
+    title: string
+    before_start: string
+    after_start: string
+    before_end: string
+    after_end: string
+  }[]
+  protected_tasks: { task_id: number; title: string; reason: string }[]
+  warnings: string[]
+  can_apply: boolean
+  note: string
+}
+
+export interface PlanSuggestionsResult {
+  items: Suggestion[]
+  note: string
+  health?: {
+    remaining_hours: number
+    capacity_hours: number
+    days_left: number
+    overdue: number
+    within_capacity: boolean
+  }
 }
 
 export interface AnalysisSummary {
@@ -178,6 +253,16 @@ export interface ChatResult {
   answer: string | null
   engine: string
   fallback: boolean
+  message_id?: number
+  created_at?: string | null
+}
+
+export interface ChatMessage {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  engine: string
+  created_at?: string | null
 }
 
 export interface FocusBucket {

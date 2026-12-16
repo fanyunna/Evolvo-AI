@@ -129,6 +129,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
         engine: res.engine,
         fallback: res.fallback,
       })
+      window.dispatchEvent(new Event('ai-chat-updated'))
     } catch {
       setReply({ text: fallbackReply(asked), engine: 'rule-based', fallback: true })
     } finally {
@@ -173,7 +174,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
             <span className="pill-index">01</span>今天做什么
           </button>
           <button className="pill" onClick={() => go('roadmap')}>
-            <span className="pill-index">02</span>看成长路线
+            <span className="pill-index">02</span>看学习计划
           </button>
           <button className="pill" onClick={() => go('analysis')}>
             <span className="pill-index">03</span>看看我的进步

@@ -276,12 +276,11 @@ export default function ProfilePage({ me, reload }: PageProps) {
 
   return (
     <div className="wrap">
-      <PreferencesPanel />
       <div className="page-head">
         <div>
-          <h1>AI 认知中心</h1>
+          <h1>资料与画像</h1>
           <div className="sub">
-            AI 对你的了解程度 {confirmed}/{p.facts.length} 条已确认 · 画像越准确，计划越贴合
+            导入简历、笔记和项目资料，提取可追溯的画像事实 · {confirmed}/{p.facts.length} 条已确认
           </div>
         </div>
         <button className="btn btn-ghost" onClick={reextract} disabled={anyBusy} aria-busy={reanalyzingAll}>
@@ -289,6 +288,11 @@ export default function ProfilePage({ me, reload }: PageProps) {
           {reanalyzingAll ? '正在重新分析…' : 'AI 重新提取'}
         </button>
       </div>
+
+      <details className="preference-fold">
+        <summary>学习偏好设置（可选）</summary>
+        <PreferencesPanel />
+      </details>
 
       <div
         style={{

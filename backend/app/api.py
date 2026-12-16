@@ -4,15 +4,16 @@ import math
 import re
 from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from . import ai_engine, llm
 from .db import get_db
 from .models import (
+    AIChatMessage,
     Evaluation,
     Exam,
     Goal,
@@ -49,6 +50,12 @@ from .schemas import (
     TaskPatch,
 )
 from .security import create_token, decode_token, hash_password, verify_password
+from .plan_adjust import (
+    apply_snapshot_to_plan,
+    build_preview,
+    compute_proposed,
+    snapshot_plan,
+)
 
 router = APIRouter(prefix="/api")
 bearer = HTTPBearer(auto_error=False)
@@ -113,6 +120,7 @@ def goal_dict(g: Goal) -> dict:
         "status": g.status,
         "feasibility": g.feasibility,
         "analysis": g.analysis or {},
+        "clarification": (g.analysis or {}).get("clarification") or {},
     }
 
 
@@ -140,6 +148,7 @@ def task_dict(t: Task) -> dict:
         "due": _d(t.due_date),
         "status": t.status,
         "category": t.category or "未分类",
+        "locked": bool(getattr(t, "locked", False)),
         "submission": None if not sub else {
             "content": sub.content,
             "file_name": sub.file_name,
@@ -322,12 +331,14 @@ def plan_tree(db: Session, plan: Plan) -> list[dict]:
             "id": m.id,
             "title": m.title,
             "start_date": m.start_date,
+            "end_date": m.end_date,
             "tasks": [
                 {
                     "id": t.id,
                     "status": t.status,
                     "due_date": t.due_date,
                     "est_hours": t.est_hours,
+                    "locked": bool(getattr(t, "locked", False)),
                     "score": t.submission.evaluation.score if t.submission and t.submission.evaluation else None,
                 }
                 for t in m.tasks
@@ -462,16 +473,39 @@ def create_goal(body: GoalIn, user: User = Depends(get_current_user), db: Sessio
     if body.deadline <= date.today():
         raise HTTPException(status_code=400, detail="完成时间必须晚于今天")
     profile = user.profile
+    weekly_hours = body.weekly_hours if body.weekly_hours is not None else (profile.weekly_hours if profile else 8)
+    if body.weekly_hours is not None and profile is not None:
+        profile.weekly_hours = body.weekly_hours
+    clarification = {
+        "problem": body.title.strip(),
+        "context": body.detail.strip(),
+        "baseline": body.baseline.strip(),
+        "motivation": body.motivation.strip(),
+        "success_criteria": body.success_criteria.strip(),
+        "constraints": body.constraints.strip(),
+        "weekly_hours": weekly_hours,
+    }
     facts = confirmed_facts(db, user.id)
+    clarification_lines = [
+        f"目标澄清-{label}：{value}"
+        for label, value in (
+            ("当前基础", clarification["baseline"]),
+            ("学习动机", clarification["motivation"]),
+            ("完成标准", clarification["success_criteria"]),
+            ("时间与限制", clarification["constraints"]),
+        )
+        if value
+    ]
     analysis = ai_engine.analyze_goal(
         title=body.title,
         detail=body.detail,
         deadline=body.deadline,
-        weekly_hours=profile.weekly_hours if profile else 8,
+        weekly_hours=weekly_hours,
         skill_count=len(profile.skills or []) if profile else 0,
         fact_count=len(facts),
-        profile_facts=[f"{fact.key}：{fact.value}"[:300] for fact in facts][:12],
+        profile_facts=([f"{fact.key}：{fact.value}"[:300] for fact in facts] + clarification_lines)[:12],
     )
+    analysis["clarification"] = clarification
     goal = Goal(
         user_id=user.id,
         title=body.title.strip(),
@@ -493,10 +527,22 @@ def generate_plan(goal_id: int, user: User = Depends(get_current_user), db: Sess
     goal = owned_goal(db, user.id, goal_id)
     if current_plan(db, goal.id):
         raise HTTPException(status_code=409, detail="该目标已有成长路线")
-    track = ai_engine.pick_track(goal.title, goal.detail or "")
+    clarification = (goal.analysis or {}).get("clarification") or {}
+    clarification_detail = "\n".join(
+        f"{label}：{clarification[key]}"
+        for key, label in (
+            ("baseline", "当前基础"),
+            ("motivation", "学习动机"),
+            ("success_criteria", "完成标准"),
+            ("constraints", "时间与限制"),
+        )
+        if clarification.get(key)
+    )
+    detail_for_ai = "\n".join(part for part in (goal.detail or "", clarification_detail) if part)
+    track = ai_engine.pick_track(goal.title, detail_for_ai)
     blueprint = ai_engine.build_plan_blueprint(
         track, max(goal.created_at, date.today()), goal.deadline,
-        goal_title=goal.title, goal_detail=goal.detail or "",
+        goal_title=goal.title, goal_detail=detail_for_ai,
         profile_facts=confirmed_fact_lines(db, user.id),
     )
     plan = Plan(goal_id=goal.id, version=1)
@@ -538,7 +584,13 @@ def get_plan(goal_id: int, user: User = Depends(get_current_user), db: Session =
         raise HTTPException(status_code=404, detail="该目标还没有成长路线")
     data = plan_dict(plan)
     data["history"] = [
-        {"from": a.from_version, "to": a.to_version, "items": a.items or [], "at": _d(a.created_at)}
+        {
+            "from": a.from_version,
+            "to": a.to_version,
+            "items": a.items or [],
+            "at": _d(a.created_at),
+            "restorable": bool(a.snapshot),
+        }
         for a in sorted(plan.adjustments, key=lambda x: x.id, reverse=True)
     ]
     return data
@@ -553,8 +605,85 @@ def plan_suggestions(goal_id: int, user: User = Depends(get_current_user), db: S
     plan = current_plan(db, goal.id)
     if plan is None:
         raise HTTPException(status_code=404, detail="该目标还没有成长路线")
-    items = ai_engine.suggest_adjustments(plan_tree(db, plan), user.profile.weekly_hours if user.profile else 8)
-    return {"items": items, "note": ai_engine.note()}
+    weekly_hours = user.profile.weekly_hours if user.profile else 8
+    items = ai_engine.suggest_adjustments(plan_tree(db, plan), weekly_hours)
+    today = date.today()
+    days_left = max(1, (goal.deadline - today).days + 1)
+    capacity_hours = round(days_left / 7 * weekly_hours, 1)
+    tasks = [task for milestone in plan.milestones for task in milestone.tasks]
+    remaining_hours = sum(task.est_hours for task in tasks if task.status != "done")
+    overdue = sum(1 for task in tasks if task.status != "done" and task.due_date < today)
+    return {
+        "items": items,
+        "note": ai_engine.note(),
+        "health": {
+            "remaining_hours": remaining_hours,
+            "capacity_hours": capacity_hours,
+            "days_left": days_left,
+            "overdue": overdue,
+            "within_capacity": remaining_hours <= capacity_hours + 0.05,
+        },
+    }
+
+
+def _preview_for_keys(goal: Goal, plan: Plan, keys: list[str], weekly_hours: int) -> tuple[dict, list[dict], dict]:
+    today = date.today()
+    available = {
+        item["key"]: item
+        for item in ai_engine.suggest_adjustments(plan_tree_for_preview(plan), weekly_hours)
+    }
+    picked = [available[key] for key in keys if key in available and key != "none"]
+    if not picked:
+        raise HTTPException(status_code=400, detail="没有可预览的调整项")
+    before = snapshot_plan(plan)
+    proposed, warnings = compute_proposed(before, picked, today)
+    days_left = max(1, (goal.deadline - today).days + 1)
+    capacity_hours = round(days_left / 7 * weekly_hours, 1)
+    preview = build_preview(
+        before, proposed, picked,
+        today=today, capacity_hours=capacity_hours, warnings=warnings,
+    )
+    return preview, picked, proposed
+
+
+def plan_tree_for_preview(plan: Plan) -> list[dict]:
+    """仅从 ORM 关系构造调整建议输入，不依赖数据库 Session。"""
+    return [
+        {
+            "id": milestone.id,
+            "title": milestone.title,
+            "start_date": milestone.start_date,
+            "end_date": milestone.end_date,
+            "tasks": [
+                {
+                    "id": task.id,
+                    "title": task.title,
+                    "status": task.status,
+                    "due_date": task.due_date,
+                    "est_hours": task.est_hours,
+                    "locked": bool(getattr(task, "locked", False)),
+                    "score": task.submission.evaluation.score
+                    if task.submission and task.submission.evaluation else None,
+                }
+                for task in milestone.tasks
+            ],
+        }
+        for milestone in plan.milestones
+    ]
+
+
+@router.post("/goals/{goal_id}/plan/preview", tags=["计划调整"])
+def preview_plan_adjustment(goal_id: int, body: AdjustIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    goal = owned_goal(db, user.id, goal_id)
+    plan = current_plan(db, goal.id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="该目标还没有成长路线")
+    if body.expected_version is not None and body.expected_version != plan.version:
+        raise HTTPException(status_code=409, detail="计划已更新，请刷新后重新预览")
+    weekly_hours = user.profile.weekly_hours if user.profile else 8
+    preview, _, _ = _preview_for_keys(goal, plan, body.keys, weekly_hours)
+    preview["note"] = ai_engine.note()
+    return preview
 
 
 @router.post("/goals/{goal_id}/plan/adjust", tags=["计划调整"])
@@ -563,53 +692,68 @@ def adjust_plan(goal_id: int, body: AdjustIn, user: User = Depends(get_current_u
     plan = current_plan(db, goal.id)
     if plan is None:
         raise HTTPException(status_code=404, detail="该目标还没有成长路线")
-
-    available = {i["key"]: i for i in ai_engine.suggest_adjustments(plan_tree(db, plan), 8)}
-    picked = [available[k] for k in body.keys if k in available and k != "none"]
-    if not picked:
-        raise HTTPException(status_code=400, detail="没有可应用的调整项")
-
-    today = date.today()
-    applied: list[str] = []
-    for item in picked:
-        applied.append(item["title"])
-        if item["key"] == "postpone":
-            for m in plan.milestones:
-                for t in m.tasks:
-                    if t.status != "done" and t.due_date < today:
-                        t.due_date = t.due_date + timedelta(days=14)
-                        if m.end_date < t.due_date:
-                            m.end_date = t.due_date
-        elif item["key"] == "accelerate":
-            for m in plan.milestones:
-                if m.tasks and all(t.status == "todo" for t in m.tasks):
-                    m.start_date = m.start_date - timedelta(days=5)
-                    m.end_date = m.end_date - timedelta(days=5)
-                    for t in m.tasks:
-                        t.due_date = m.end_date
-        elif item["key"] == "compress":
-            target = db.get(Milestone, item["milestone_id"])
-            if target:
-                keep = 0
-                for t in sorted(target.tasks, key=lambda x: x.id):
-                    if t.status != "todo":
-                        continue
-                    keep += 1
-                    if keep > 2:
-                        db.delete(t)
-        elif item["key"] == "split":
-            for m in plan.milestones:
-                for t in m.tasks:
-                    if t.status != "done":
-                        t.est_hours = max(1, round(t.est_hours * 0.7))
-
+    if body.expected_version is not None and body.expected_version != plan.version:
+        raise HTTPException(status_code=409, detail="计划已更新，请刷新后重新预览")
+    weekly_hours = user.profile.weekly_hours if user.profile else 8
+    preview, picked, proposed = _preview_for_keys(goal, plan, body.keys, weekly_hours)
+    if not preview["can_apply"]:
+        raise HTTPException(status_code=400, detail="所选调整不会产生实际变化，请重新选择")
+    before = snapshot_plan(plan)
+    apply_snapshot_to_plan(db, plan, proposed, preserve_status=True, delete_missing=True)
     old_version = plan.version
     plan.version = old_version + 1
-    db.add(PlanAdjustment(plan_id=plan.id, from_version=old_version, to_version=plan.version, items=applied))
-    log_event(db, user.id, "plan", f"应用 AI 计划调整，计划升级至 v{plan.version}")
+    applied = [item["title"] for item in picked]
+    db.add(PlanAdjustment(
+        plan_id=plan.id,
+        from_version=old_version,
+        to_version=plan.version,
+        items=applied,
+        snapshot=before,
+    ))
+    log_event(db, user.id, "plan", f"确认计划调整：{'；'.join(applied)[:220]}")
     db.commit()
-    db.refresh(plan)
-    return plan_dict(plan)
+    db.expire_all()
+    refreshed = current_plan(db, goal.id)
+    return plan_dict(refreshed)
+
+
+@router.post("/goals/{goal_id}/plan/restore/{target_version}", tags=["计划调整"])
+def restore_plan_version(
+    goal_id: int,
+    target_version: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    goal = owned_goal(db, user.id, goal_id)
+    plan = current_plan(db, goal.id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="该目标还没有成长路线")
+    if target_version == plan.version:
+        raise HTTPException(status_code=400, detail="当前已经是该版本")
+    adjustment = db.scalar(
+        select(PlanAdjustment).where(
+            PlanAdjustment.plan_id == plan.id,
+            PlanAdjustment.from_version == target_version,
+        ).order_by(PlanAdjustment.id.desc())
+    )
+    if adjustment is None or not adjustment.snapshot:
+        raise HTTPException(status_code=404, detail="该版本没有可恢复的计划快照")
+    before = snapshot_plan(plan)
+    apply_snapshot_to_plan(db, plan, adjustment.snapshot, preserve_status=True, delete_missing=True)
+    old_version = plan.version
+    plan.version = old_version + 1
+    db.add(PlanAdjustment(
+        plan_id=plan.id,
+        from_version=old_version,
+        to_version=plan.version,
+        items=[f"恢复到 v{target_version}"],
+        snapshot=before,
+    ))
+    log_event(db, user.id, "plan", f"恢复计划到 v{target_version}，生成 v{plan.version}；已完成进度保留")
+    db.commit()
+    db.expire_all()
+    refreshed = current_plan(db, goal.id)
+    return plan_dict(refreshed)
 
 
 # --------------------------------------------------------------------------- #
@@ -628,6 +772,8 @@ def patch_task(task_id: int, body: TaskPatch, user: User = Depends(get_current_u
         task.status = body.status
     if body.category is not None:
         task.category = (body.category.strip() or "未分类")[:40]
+    if body.locked is not None:
+        task.locked = bool(body.locked)
     if body.status == "done":
         log_event(db, user.id, "task", f"完成任务「{task.title}」")
     db.commit()
@@ -762,13 +908,28 @@ def analysis(goal_id: int | None = None, user: User = Depends(get_current_user),
         {"key": "finish", "name": "全部完成", "emoji": "👑", "got": pct >= 100, "condition": "完成全部任务"},
     ]
 
-    insight = (
-        f"你已完成 {pct}% 的任务，成果平均 {avg_score} 分，说明产出质量稳定。接下来应该把重心从「完成任务」转向「把成果串成一个完整作品」。"
-        if pct >= 60 else
-        f"当前有 {overdue} 项任务过期，完成率 {pct}%。建议减少同时推进的任务数，优先把一项做完并提交成果，否则计划会持续失效。"
-        if overdue else
-        f"完成率 {pct}%，处于起步阶段。保持每周 {user.profile.weekly_hours if user.profile else 8} 小时投入，两周后回来对比一次能力变化。"
-    )
+    if pct >= 100:
+        insight = (
+            f"这个目标的任务已全部完成，成果平均 {avg_score} 分。可以回顾成长分析，或新建下一个目标。"
+            if scores else
+            "这个目标的任务已全部完成，但还没有成果评价记录。可以补交成果说明，或新建下一个目标。"
+        )
+    elif overdue:
+        insight = (
+            f"当前有 {overdue} 项任务过期，完成率 {pct}%。"
+            "建议先处理最接近截止日的一项，减少同时推进的任务数。"
+        )
+    elif pct >= 60:
+        insight = (
+            f"已完成 {pct}% 的任务，"
+            + (f"已有成果平均 {avg_score} 分。" if scores else "还没有成果评价记录。")
+            + "接下来重点完成当前阶段，并把成果整理成可展示的作品。"
+        )
+    else:
+        insight = (
+            f"完成率 {pct}%，处于起步阶段。保持每周 "
+            f"{user.profile.weekly_hours if user.profile else 8} 小时投入，先完成当前阶段的第一项任务。"
+        )
 
     return {
         "goal": goal_dict(goal),
@@ -814,13 +975,78 @@ def ai_status(user: User = Depends(get_current_user)):
     return llm.status()
 
 
+def chat_message_dict(message: AIChatMessage) -> dict:
+    return {
+        "id": message.id,
+        "role": message.role,
+        "content": message.content,
+        "engine": message.engine,
+        "created_at": message.created_at.isoformat() if message.created_at else None,
+    }
+
+
+@router.get("/ai/messages", tags=["AI"])
+def ai_messages(
+    limit: int = Query(default=60, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """返回当前账号最近若干条 AI 对话，按时间正序。"""
+    rows = list(db.scalars(
+        select(AIChatMessage)
+        .where(AIChatMessage.user_id == user.id)
+        .order_by(AIChatMessage.id.desc())
+        .limit(limit)
+    ).all())
+    return [chat_message_dict(message) for message in reversed(rows)]
+
+
+@router.delete("/ai/messages", tags=["AI"])
+def clear_ai_messages(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    ids = list(db.scalars(select(AIChatMessage.id).where(AIChatMessage.user_id == user.id)).all())
+    if ids:
+        db.execute(delete(AIChatMessage).where(AIChatMessage.id.in_(ids)))
+        db.commit()
+    return {"ok": True, "deleted": len(ids)}
+
+
 @router.post("/ai/chat", tags=["AI"])
 def ai_chat(body: ChatIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """AI 助手自由问答。模型不可用时返回 fallback，由前端用本地规则回答。"""
+    """AI 助手自由问答：保存历史并把最近对话交给模型/规则引擎作为上下文。"""
     context = dict(body.context or {})
     context.setdefault("user_name", user.name)
-    answer, engine = ai_engine.answer_question(body.question, context)
-    return {"answer": answer, "engine": engine, "fallback": answer is None}
+    question = body.question.strip()
+    recent_rows = list(db.scalars(
+        select(AIChatMessage)
+        .where(AIChatMessage.user_id == user.id)
+        .order_by(AIChatMessage.id.desc())
+        .limit(12)
+    ).all())
+    history = [{"role": item.role, "content": item.content} for item in reversed(recent_rows)]
+    db.add(AIChatMessage(user_id=user.id, role="user", content=question, engine="user"))
+    db.flush()
+    answer, engine = ai_engine.answer_question(question, context, history=history)
+    assistant_message = AIChatMessage(user_id=user.id, role="assistant", content=answer, engine=engine)
+    db.add(assistant_message)
+    db.flush()
+    # 每个账号保留最近 200 条，避免演示库无限增长。
+    excess_ids = list(db.scalars(
+        select(AIChatMessage.id)
+        .where(AIChatMessage.user_id == user.id)
+        .order_by(AIChatMessage.id.desc())
+        .offset(200)
+    ).all())
+    if excess_ids:
+        db.execute(delete(AIChatMessage).where(AIChatMessage.id.in_(excess_ids)))
+    db.commit()
+    db.refresh(assistant_message)
+    return {
+        "answer": answer,
+        "engine": engine,
+        "fallback": engine != llm.ENGINE_NAME,
+        "message_id": assistant_message.id,
+        "created_at": assistant_message.created_at.isoformat() if assistant_message.created_at else None,
+    }
 
 
 # --------------------------------------------------------------------------- #

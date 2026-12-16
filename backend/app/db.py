@@ -39,13 +39,27 @@ def migrate():
                 conn.execute(text("ALTER TABLE profile_facts ADD COLUMN document_id INTEGER"))
         with engine.begin() as conn:
             conn.execute(text("CREATE INDEX IF NOT EXISTS ix_profile_facts_document_id ON profile_facts (document_id)"))
-    if "tasks" not in insp.get_table_names():
-        return
-    cols = {c["name"] for c in insp.get_columns("tasks")}
-    if "category" not in cols:
-        with engine.begin() as conn:
-            conn.execute(text("ALTER TABLE tasks ADD COLUMN category VARCHAR(40) NOT NULL DEFAULT '未分类'"))
-            conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tasks_category ON tasks (category)"))
+    tables = set(insp.get_table_names())
+    if "tasks" in tables:
+        cols = {c["name"] for c in insp.get_columns("tasks")}
+        if "category" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN category VARCHAR(40) NOT NULL DEFAULT '未分类'"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tasks_category ON tasks (category)"))
+        if "locked" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE tasks ADD COLUMN locked BOOLEAN NOT NULL DEFAULT 0"))
+    if "plan_adjustments" in tables:
+        cols = {c["name"] for c in insp.get_columns("plan_adjustments")}
+        if "snapshot" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE plan_adjustments ADD COLUMN snapshot JSON"))
+    if "course_practices" in tables:
+        cols = {c["name"] for c in insp.get_columns("course_practices")}
+        if "variant_of" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE course_practices ADD COLUMN variant_of INTEGER"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_course_practices_variant_of ON course_practices (variant_of)"))
 
 
 def get_db():

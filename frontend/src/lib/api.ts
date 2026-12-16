@@ -2,6 +2,7 @@ import type {
   AiStatus,
   AnalysisData,
   ChatResult,
+  ChatMessage,
   Exam,
   ExamData,
   Fact,
@@ -13,9 +14,10 @@ import type {
   HomeworkImportPreview,
   Me,
   Plan,
+  PlanPreview,
+  PlanSuggestionsResult,
   Profile,
   ProfileDocument,
-  Suggestion,
   Task,
   TodayData,
   WeeklyReport,
@@ -99,8 +101,16 @@ export const api = {
 
   goals: () => request<Goal[]>('/goals'),
 
-  createGoal: (title: string, detail: string, deadline: string) =>
-    request<Goal>('/goals', { method: 'POST', body: body({ title, detail, deadline }) }),
+  createGoal: (input: {
+    title: string
+    detail?: string
+    deadline: string
+    baseline?: string
+    motivation?: string
+    success_criteria?: string
+    constraints?: string
+    weekly_hours?: number
+  }) => request<Goal>('/goals', { method: 'POST', body: body(input) }),
 
   generatePlan: (goalId: number) =>
     request<Plan>(`/goals/${goalId}/plan`, { method: 'POST' }),
@@ -108,12 +118,22 @@ export const api = {
   plan: (goalId: number) => request<Plan>(`/goals/${goalId}/plan`),
 
   suggestions: (goalId: number) =>
-    request<{ items: Suggestion[]; note: string }>(`/goals/${goalId}/plan/suggestions`),
+    request<PlanSuggestionsResult>(`/goals/${goalId}/plan/suggestions`),
 
-  adjust: (goalId: number, keys: string[]) =>
-    request<Plan>(`/goals/${goalId}/plan/adjust`, { method: 'POST', body: body({ keys }) }),
+  previewAdjust: (goalId: number, keys: string[], expectedVersion?: number) =>
+    request<PlanPreview>(`/goals/${goalId}/plan/preview`, {
+      method: 'POST', body: body({ keys, expected_version: expectedVersion }),
+    }),
 
-  patchTask: (taskId: number, patch: { status?: Task['status']; category?: string }) =>
+  adjust: (goalId: number, keys: string[], expectedVersion?: number) =>
+    request<Plan>(`/goals/${goalId}/plan/adjust`, {
+      method: 'POST', body: body({ keys, expected_version: expectedVersion }),
+    }),
+
+  restorePlan: (goalId: number, version: number) =>
+    request<Plan>(`/goals/${goalId}/plan/restore/${version}`, { method: 'POST' }),
+
+  patchTask: (taskId: number, patch: { status?: Task['status']; category?: string; locked?: boolean }) =>
     request<Task>(`/tasks/${taskId}`, { method: 'PATCH', body: body(patch) }),
 
   submit: (taskId: number, content: string, fileName: string) =>
@@ -126,6 +146,11 @@ export const api = {
 
   chat: (question: string, context: Record<string, unknown>) =>
     request<ChatResult>('/ai/chat', { method: 'POST', body: body({ question, context }) }),
+
+  chatMessages: (limit = 60) => request<ChatMessage[]>(`/ai/messages?limit=${limit}`),
+
+  clearChatMessages: () =>
+    request<{ ok: boolean; deleted: number }>('/ai/messages', { method: 'DELETE' }),
 
   buildVocab: (text: string, minLength = 3) =>
     request<{ words: string[]; count: number; text: string; hint: string }>(
