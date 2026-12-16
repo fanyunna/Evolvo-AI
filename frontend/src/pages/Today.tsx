@@ -106,7 +106,7 @@ export default function TodayPage({ me, go }: PageProps) {
     <div className="wrap">< TodayLearning open={() => go('courses')} />
       <div className="page-head">
         <div>
-          <h1>今天 {greet()}，{me.name} ☀️</h1>
+          <h1>今天 {greet()}，{me.name}</h1>
           <div className="sub">{dateLabel} · 这是你今天要处理的全部事项</div>
         </div>
         <button className="btn btn-primary" onClick={() => go('focus')}>

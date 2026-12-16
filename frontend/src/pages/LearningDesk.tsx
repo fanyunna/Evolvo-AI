@@ -87,8 +87,11 @@ export default function LearningDesk({ courseId }: { courseId: number }) {
     })
   }
   return <section className="learning-desk">
-    <h2>学习记录与复习</h2>
-    <p>已记录独立完成 {entries.filter(entry => entry.status === 'independent').length} 项，需要提示 {entries.filter(entry => entry.status === 'assisted').length} 项。点击关联辅导可核对依据。</p>
+    <div className="panel-intro">
+      <span className="tag primary">学习证据</span>
+      <h2>学习记录与跨课程排程</h2>
+      <p>已记录独立完成 {entries.filter(entry => entry.status === 'independent').length} 项，需要提示 {entries.filter(entry => entry.status === 'assisted').length} 项。把错题、证据和任务沉淀下来，系统会按截止日安排未来七天。</p>
+    </div>
     <form onSubmit={save} className="learning-form">
       <label>记录类型<select value={draft.kind} onChange={event => setDraft({ ...draft, kind: event.target.value as Kind })}>
         {Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}

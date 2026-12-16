@@ -2,7 +2,7 @@ import { PreferencesPanel } from './RevisionPanels'
 import { useEffect, useState } from 'react'
 import type { PageProps } from '../App'
 import Icon from '../components/Icon'
-import { Modal, fmtDate, toast } from '../components/ui'
+import { Modal, Skeleton, fmtDate, toast } from '../components/ui'
 import { api } from '../lib/api'
 import { fileToBase64, formatFileSize, MAX_UPLOAD_BYTES } from '../lib/files'
 import type { Profile, ProfileDocument } from '../lib/types'
@@ -279,7 +279,7 @@ export default function ProfilePage({ me, reload }: PageProps) {
       <PreferencesPanel />
       <div className="page-head">
         <div>
-          <h1>AI 认知中心 🧠</h1>
+          <h1>AI 认知中心</h1>
           <div className="sub">
             AI 对你的了解程度 {confirmed}/{p.facts.length} 条已确认 · 画像越准确，计划越贴合
           </div>
@@ -302,7 +302,7 @@ export default function ProfilePage({ me, reload }: PageProps) {
           flexWrap: 'wrap',
         }}
       >
-        <span style={{ fontSize: 30 }}>🪞</span>
+        <span className="mirror-mark" aria-hidden="true">AI</span>
         <div style={{ flex: 1, minWidth: 220 }}>
           <div style={{ fontSize: 13.5, fontWeight: 700, letterSpacing: '-.01em' }}>
             这是我目前对你的理解，你可以逐条纠正
@@ -440,7 +440,10 @@ export default function ProfilePage({ me, reload }: PageProps) {
             </div>
 
             {docsLoading ? (
-              <p className="muted pdocs-state">正在加载已导入资料…</p>
+              <div className="pdocs-skeletons" role="status" aria-label="正在加载已导入资料">
+                <Skeleton lines={4} />
+                <Skeleton lines={3} />
+              </div>
             ) : docsError ? (
               <div className="pdocs-error" role="alert">
                 <span>资料列表加载失败：{docsError}</span>
@@ -620,7 +623,7 @@ export default function ProfilePage({ me, reload }: PageProps) {
                   <div style={{ display: 'flex', gap: 10, width: '100%', alignItems: 'flex-start' }}>
                     <div className="ft">
                       <b style={{ fontSize: 11, color: 'var(--ink-3)', fontWeight: 700, letterSpacing: '.02em' }}>
-                        {f.confirmed ? '✅ ' : '⏳ '}
+                        <span className={`fact-dot${f.confirmed ? ' ok' : ' pending'}`} aria-hidden="true" />
                         {f.key}
                       </b>
                       <div style={{ color: 'var(--ink)', marginTop: 2, lineHeight: 1.6 }}>{f.value}</div>

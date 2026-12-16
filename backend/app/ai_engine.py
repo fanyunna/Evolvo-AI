@@ -319,13 +319,13 @@ def _suggest_adjustments_rule(milestones: list[dict], weekly_hours: int) -> list
 # 大模型系统提示词
 # --------------------------------------------------------------------------- #
 _SYS_ANALYZE = (
-    "你是大学生成长助手的分析模块。基于给定的目标与确定性数据，输出 JSON 对象，"
+    "你是大学生成长助手的分析模块。基于给定的目标、已确认的画像事实与确定性数据，输出 JSON 对象，"
     "字段为 gaps（2-5 条当前差距/风险，具体、不空泛）和 suggestions（2-4 条可执行建议），"
     "以及 feasibility（18-96 的整数，可接受规则给出的参考值）。"
     "只输出 JSON，不要用 Markdown 包裹。语言为中文，语气务实、不制造焦虑。"
 )
 _SYS_PLAN = (
-    "你是学习计划设计模块。基于给定目标与阶段骨架，输出 JSON 对象，字段 phases 为数组，"
+    "你是学习计划设计模块。基于给定目标、已确认的画像事实与阶段骨架，输出 JSON 对象，字段 phases 为数组，"
     "长度与输入 phases 完全一致。每个元素含 title（阶段名，≤20字）、description（≤80字）、"
     "tasks（数组，长度与该阶段输入 tasks 一致，每项含 title ≤30字 和 criteria 数组，"
     "criteria 条数与输入一致且每条 ≤40字）。"
@@ -353,7 +353,8 @@ _SYS_CHAT = (
 # 公开函数：规则打底 + 大模型增强 + 严格校验 + 自动降级
 # --------------------------------------------------------------------------- #
 def analyze_goal(
-    *, title: str, detail: str, deadline: date, weekly_hours: int, skill_count: int, fact_count: int
+    *, title: str, detail: str, deadline: date, weekly_hours: int, skill_count: int, fact_count: int,
+    profile_facts: list[str] | None = None,
 ) -> dict:
     result = _analyze_goal_rule(
         title=title, detail=detail, deadline=deadline, weekly_hours=weekly_hours,
@@ -368,6 +369,7 @@ def analyze_goal(
             "capacity": result["capacity"], "need": result["need"],
             "reference_feasibility": result["feasibility"],
             "rule_gaps": result["gaps"],
+            "confirmed_profile_facts": (profile_facts or [])[:12],
         }
         data = llm.chat_json(_SYS_ANALYZE, json.dumps(payload, ensure_ascii=False), max_tokens=900)
         gaps = _valid_str_list(data.get("gaps"), 2, 6, 200)
@@ -386,7 +388,8 @@ def analyze_goal(
 
 
 def build_plan_blueprint(
-    track: str, start: date, deadline: date, *, goal_title: str = "", goal_detail: str = ""
+    track: str, start: date, deadline: date, *, goal_title: str = "", goal_detail: str = "",
+    profile_facts: list[str] | None = None,
 ) -> list[dict]:
     skeleton = _build_plan_blueprint_rule(track, start, deadline)
     if not llm.enabled():
@@ -395,6 +398,7 @@ def build_plan_blueprint(
         payload = {
             "goal_title": goal_title or "（未提供）",
             "goal_detail": goal_detail or "",
+            "confirmed_profile_facts": (profile_facts or [])[:12],
             "phases": [
                 {
                     "title": p["title"],

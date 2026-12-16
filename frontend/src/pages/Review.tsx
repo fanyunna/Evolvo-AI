@@ -59,7 +59,10 @@ export default function ReviewPage({ go }: PageProps) {
   }
   return <div className="wrap" style={{ maxWidth: 860 }}>
     <div className="page-head"><div><h1>单词复习卡片</h1><p className="sub">进度随账号保存，每个单词每天只计一次有效学习量。</p></div>
-      <button className="btn" disabled={busy} onClick={() => { pending.current = null; refresh() }}>同步进度</button></div>
+      <div style={{ display: 'flex', gap: 8 }}>
+        <button className="btn" onClick={() => go('vocab')}>词书与生词提取</button>
+        <button className="btn" disabled={busy} onClick={() => { pending.current = null; refresh() }}>同步进度</button>
+      </div></div>
     {!bank || !word ? <div className="card card-pad"><p>在下方词书列表选择“开始学习”，即可载入词书及服务端进度。</p></div> : <>
             {bank.version === 0 && <button className="btn" disabled={busy} onClick={async () => {
         if (!window.confirm('请确认旧版本机记录属于你本人。迁移仅导入当前词书的掌握状态，不增加积分。')) return

@@ -137,7 +137,7 @@ export default function HomeworksPage({ go }: PageProps) {
   const setStatusOf = async (h: Homework, next: Homework['status']) => {
     try {
       const res = await api.updateHomework(h.id, { status: next })
-      if (res.points_earned) toast(`作业完成 +${res.points_earned} 积分，已记入成长轨迹 📚`)
+      if (res.points_earned) toast(`作业完成 +${res.points_earned} 积分，已记入成长轨迹`)
       else toast(`已标记为${STATUS_LABEL[next]}`)
       await load()
     } catch (e) {
@@ -192,7 +192,7 @@ export default function HomeworksPage({ go }: PageProps) {
     <div className="wrap">
       <div className="page-head">
         <div>
-          <h1>作业分类 📚</h1>
+          <h1>作业分类</h1>
           <div className="sub">
             按科目把作业分门别类，逾期和本周截止一目了然。科目与
             <a href="#/courses" onClick={(e) => { e.preventDefault(); goCourses() }}>「我的课程」</a>
@@ -287,7 +287,7 @@ export default function HomeworksPage({ go }: PageProps) {
       {/* 作业列表（按科目分组） */}
       {grouped.length === 0 ? (
         <div className="card card-pad" style={{ textAlign: 'center', padding: '48px 20px' }}>
-          <div style={{ fontSize: 40 }}>📚</div>
+          <div className="empty-monogram">作业</div>
           {subjectHasNoHomework ? (
             <>
               <h3 style={{ marginTop: 10 }}>该科目还没有作业</h3>

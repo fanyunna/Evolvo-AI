@@ -75,7 +75,7 @@ export function Ring({ pct, size = 92, sw = 8, color = 'var(--primary)' }: { pct
   return (
     <div className="ring" style={{ width: size, height: size }}>
       <svg width={size} height={size}>
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#eef0f7" strokeWidth={sw} />
+        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="#E7E1D5" strokeWidth={sw} />
         <circle
           cx={size / 2}
           cy={size / 2}
@@ -115,7 +115,7 @@ export function Radar({ data }: { data: { k: string; v: number }[] }) {
       key={k}
       points={data.map((_, i) => pt(i, R * k).join(',')).join(' ')}
       fill="none"
-      stroke="#eaecf5"
+      stroke="#DDD6C7"
       strokeWidth={1}
     />
   ))
@@ -125,23 +125,23 @@ export function Radar({ data }: { data: { k: string; v: number }[] }) {
     <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
       <defs>
         <linearGradient id="radar-fill" x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#6d5cf6" stopOpacity={0.34} />
-          <stop offset="1" stopColor="#57c9d8" stopOpacity={0.22} />
+          <stop offset="0" stopColor="#1F5646" stopOpacity={0.28} />
+          <stop offset="1" stopColor="#3E6F89" stopOpacity={0.16} />
         </linearGradient>
       </defs>
       {rings}
       {data.map((_, i) => (
-        <line key={i} x1={cx} y1={cy} x2={pt(i, R)[0]} y2={pt(i, R)[1]} stroke="#eaecef" strokeWidth={1} />
+        <line key={i} x1={cx} y1={cy} x2={pt(i, R)[0]} y2={pt(i, R)[1]} stroke="#DDD6C7" strokeWidth={1} />
       ))}
-      <polygon points={poly} fill="url(#radar-fill)" stroke="#5b4ee6" strokeWidth={1.6} />
+      <polygon points={poly} fill="url(#radar-fill)" stroke="#1F5646" strokeWidth={1.6} />
       {data.map((d, i) => {
         const [x, y] = pt(i, (R * clamp(d.v, 5, 100)) / 100)
-        return <circle key={d.k} cx={x} cy={y} r={2.6} fill="#4f46e5" />
+        return <circle key={d.k} cx={x} cy={y} r={2.6} fill="#1F5646" />
       })}
       {data.map((d, i) => {
         const [x, y] = pt(i, R + 22)
         return (
-          <text key={d.k} x={x} y={y} fill="#7b8196" fontSize={10.5} textAnchor="middle" dominantBaseline="middle">
+          <text key={d.k} x={x} y={y} fill="#75776D" fontSize={10.5} textAnchor="middle" dominantBaseline="middle">
             {d.k}
           </text>
         )
@@ -150,7 +150,7 @@ export function Radar({ data }: { data: { k: string; v: number }[] }) {
   )
 }
 
-const DONUT_COLORS = ['#12996b', '#6d5cf6', '#c9cee0']
+const DONUT_COLORS = ['#2A765C', '#B45F46', '#D6CEBD']
 
 export function Donut({ items, size = 96 }: { items: { k: string; v: number }[]; size?: number }) {
   const total = items.reduce((a, b) => a + b.v, 0) || 1
@@ -178,10 +178,10 @@ export function Donut({ items, size = 96 }: { items: { k: string; v: number }[];
         acc += len
         return el
       })}
-      <text x={size / 2} y={size / 2 - 2} textAnchor="middle" fontSize={17} fontWeight={700} fill="#171a26">
+      <text x={size / 2} y={size / 2 - 2} textAnchor="middle" fontSize={17} fontWeight={700} fill="#1D2520">
         {items.reduce((a, b) => a + b.v, 0)}
       </text>
-      <text x={size / 2} y={size / 2 + 14} textAnchor="middle" fontSize={9.5} fill="#8b91a6">
+      <text x={size / 2} y={size / 2 + 14} textAnchor="middle" fontSize={9.5} fill="#83867B">
         任务总数
       </text>
     </svg>
@@ -207,6 +207,26 @@ export function Empty({ icon, title, desc, action }: { icon: string; title: stri
       <h3 style={{ marginTop: 10 }}>{title}</h3>
       <p>{desc}</p>
       {action}
+    </div>
+  )
+}
+
+export function Hint({ text, label = '?' }: { text: string; label?: string }) {
+  return (
+    <span className="hint-tip" tabIndex={0} aria-label={text}>
+      <span className="hint-trigger" aria-hidden="true">{label}</span>
+      <span className="hint-bubble" role="tooltip">{text}</span>
+    </span>
+  )
+}
+
+export function Skeleton({ lines = 3, className = '' }: { lines?: number; className?: string }) {
+  return (
+    <div className={`skeleton-block ${className}`.trim()} aria-hidden="true">
+      <div className="skeleton skeleton-title" />
+      {Array.from({ length: lines }).map((_, index) => (
+        <div className={`skeleton skeleton-line${index === lines - 1 ? ' short' : ''}`} key={index} />
+      ))}
     </div>
   )
 }

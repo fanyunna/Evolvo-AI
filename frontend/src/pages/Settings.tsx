@@ -87,7 +87,7 @@ export default function SettingsPage({ me, reload }: PageProps) {
     <div className="wrap" style={{ maxWidth: 720 }}>
       <div className="page-head">
         <div>
-          <h1>设置 ⚙️</h1>
+          <h1>设置</h1>
           <div className="sub">账号 {me.email}</div>
         </div>
       </div>
@@ -129,7 +129,7 @@ export default function SettingsPage({ me, reload }: PageProps) {
           </div>
           <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
             <a className="btn btn-ghost" href="/docs" target="_blank" rel="noreferrer">
-              📘 打开接口文档（Swagger）
+              打开接口文档（Swagger）
             </a>
             <button
               className="btn btn-ghost"
@@ -155,10 +155,10 @@ export default function SettingsPage({ me, reload }: PageProps) {
           <p className="muted" style={{ fontSize: 12, marginBottom: 12 }}>选择你喜欢的界面风格，设置会保存在本机。</p>
           <div className="theme-switch">
             <button className={theme === 'light' ? 'active' : ''} onClick={() => changeTheme('light')}>
-              ☀️ 明亮
+              浅色模式
             </button>
             <button className={theme === 'dark' ? 'active' : ''} onClick={() => changeTheme('dark')}>
-              🌙 深色
+              深色模式
             </button>
           </div>
         </div>
@@ -173,8 +173,8 @@ export default function SettingsPage({ me, reload }: PageProps) {
             导入按标题+日期去重，重复导入不会产生副本，也不会覆盖现有数据。
           </p>
           <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
-            <button className="btn btn-ghost" onClick={exportData}>📥 导出备份</button>
-            <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>📤 导入备份</button>
+            <button className="btn btn-ghost" onClick={exportData}>导出备份</button>
+            <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>导入备份</button>
             <input
               ref={fileRef} type="file" accept="application/json,.json" style={{ display: 'none' }}
               onChange={(e) => {
@@ -199,13 +199,14 @@ export default function SettingsPage({ me, reload }: PageProps) {
             {ai?.model ? `（${ai.model}）` : ''}。
             {ai?.configured
               ? '目标分析、路线生成、成果评价与 AI 助手均由大模型驱动，调用失败时自动降级到规则引擎。'
-              : '未配置 API Key，全部功能由本地规则引擎完成，行为稳定可复现。'}
+              : '当前使用本地规则引擎：目标分析、路线与评价可离线运行；课程资料问答、诊断出题和图片识题需要先配置 API Key。'}
           </p>
           {!ai?.configured && (
             <p className="muted" style={{ lineHeight: 1.85, fontSize: 12, marginTop: 8 }}>
               想接入真实大模型：在 <code style={{ fontFamily: 'var(--mono)' }}>platform.deepseek.com</code> 注册并创建 API Key，
               在 <code style={{ fontFamily: 'var(--mono)' }}>backend/.env</code> 中写入
-              <code style={{ fontFamily: 'var(--mono)' }}> DEEPSEEK_API_KEY=你的密钥 </code>
+              <code style={{ fontFamily: 'var(--mono)' }}> DEEPSEEK_API_KEY=你的密钥 </code>，
+              模型名推荐 <code style={{ fontFamily: 'var(--mono)' }}>deepseek-flash</code>
               并重启服务即可，无需改代码。密钥只留在服务端，不会下发到浏览器。
             </p>
           )}

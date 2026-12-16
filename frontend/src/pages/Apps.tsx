@@ -86,6 +86,10 @@ const GROUPS: Group[] = [
 ]
 
 const STAR_KEY = 'evolve-starred-apps'
+const monogram = (name: string) => {
+  const clean = name.replace(/\s/g, '')
+  return /^[A-Za-z]/.test(clean) ? clean.slice(0, 2).toUpperCase() : clean.slice(0, 1)
+}
 
 export default function AppsPage(_props: PageProps) {
   const [query, setQuery] = useState('')
@@ -123,26 +127,22 @@ export default function AppsPage(_props: PageProps) {
     <div className="wrap" style={{ maxWidth: 1080 }}>
       <div className="page-head">
         <div>
-          <h1>应用导航 🔗</h1>
+          <h1>应用导航</h1>
           <div className="sub">常用学习工具一站直达，点击卡片在新标签页打开，不影响当前进度。</div>
         </div>
         <span className="tag plain">{total} 个应用 · {GROUPS.length} 类</span>
       </div>
 
       <div className="card card-pad" style={{ marginBottom: 18 }}>
-        <div style={{ position: 'relative' }}>
-          <span style={{ position: 'absolute', left: 14, top: '50%', transform: 'translateY(-50%)', fontSize: 15, opacity: .55 }}>🔍</span>
-          <input
-            className="input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索应用名称或用途，如「慕课」「查词」「脑图」…"
-            style={{ paddingLeft: 40 }}
-          />
-        </div>
+        <input
+          className="input"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder="搜索应用名称或用途，如「慕课」「查词」「脑图」…"
+        />
         {starred.length > 0 && (
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12, alignItems: 'center' }}>
-            <span className="muted" style={{ fontSize: 11 }}>⭐ 我的常用：</span>
+            <span className="muted" style={{ fontSize: 11 }}>我的常用：</span>
             {starred.map((name) => {
               const app = GROUPS.flatMap((g) => g.apps).find((a) => a.name === name)
               if (!app) return null
@@ -155,7 +155,7 @@ export default function AppsPage(_props: PageProps) {
                   className="tag ok"
                   style={{ cursor: 'pointer' }}
                 >
-                  {app.emoji} {app.name}
+                  {app.name}
                 </a>
               )
             })}
@@ -165,15 +165,15 @@ export default function AppsPage(_props: PageProps) {
 
       {filtered.length === 0 && (
         <div className="card card-pad" style={{ textAlign: 'center', padding: 40 }}>
-          <div style={{ fontSize: 34 }}>🔍</div>
+          <div className="empty-monogram">检索</div>
           <p className="muted" style={{ fontSize: 13, marginTop: 10 }}>没找到「{query}」，换个关键词试试。</p>
         </div>
       )}
 
-      {filtered.map((group) => (
+      {filtered.map((group, groupIndex) => (
         <div key={group.key} style={{ marginBottom: 20 }}>
           <div className="apps-group-head">
-            <span style={{ fontSize: 20 }}>{group.emoji}</span>
+            <span className="app-group-index">{String(groupIndex + 1).padStart(2, '0')}</span>
             <div>
               <h3 style={{ margin: 0, fontSize: 15 }}>{group.title}</h3>
               <span className="muted" style={{ fontSize: 11 }}>{group.hint}</span>
@@ -190,7 +190,7 @@ export default function AppsPage(_props: PageProps) {
                   className="app-card-main"
                   title={`打开 ${app.name}`}
                 >
-                  <span className="app-icon" style={{ background: `${app.color}18`, color: app.color }}>{app.emoji}</span>
+                  <span className="app-icon" style={{ background: `${app.color}18`, color: app.color }}>{monogram(app.name)}</span>
                   <span className="app-card-body">
                     <b>{app.name}</b>
                     <small>{app.desc}</small>

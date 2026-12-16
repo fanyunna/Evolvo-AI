@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { PageProps } from '../App'
 import Icon from '../components/Icon'
-import { Empty, fmtDate, Loading, diffDays, todayISO } from '../components/ui'
+import { Empty, Skeleton, fmtDate, diffDays, todayISO } from '../components/ui'
 import { api } from '../lib/api'
 import type { AnalysisData, Plan } from '../lib/types'
 
@@ -17,6 +17,9 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
   const [plan, setPlan] = useState<Plan | null>(null)
   const [data, setData] = useState<AnalysisData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [question, setQuestion] = useState('')
+  const [asking, setAsking] = useState(false)
+  const [reply, setReply] = useState<{ text: string; engine: string; fallback?: boolean } | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -25,6 +28,8 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
       return
     }
     setLoading(true)
+    setReply(null)
+    setQuestion('')
     Promise.all([api.plan(activeId).catch(() => null), api.analysis(activeId).catch(() => null)]).then(([p, a]) => {
       if (!alive) return
       setPlan(p)
@@ -44,7 +49,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
       <div className="wrap">
         <div className="page-head">
           <div>
-            <h1>你好，{me.name} 👋</h1>
+            <h1>你好，{me.name}</h1>
             <div className="sub">{fmtDate(today)} · 先定一个想达成的目标吧</div>
           </div>
         </div>
@@ -63,7 +68,18 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
     )
   }
 
-  if (loading) return <Loading />
+  if (loading) {
+    return (
+      <div className="wrap home-loading">
+        <Skeleton lines={2} />
+        <div className="grid g3">
+          <Skeleton lines={2} />
+          <Skeleton lines={2} />
+          <Skeleton lines={2} />
+        </div>
+      </div>
+    )
+  }
 
   const tasks = plan ? plan.milestones.flatMap((m) => m.tasks.map((t) => ({ t, m }))) : []
   const pending = tasks
@@ -78,12 +94,54 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
   const unconfirmed = me.profile.facts.filter((f) => !f.confirmed).length
   const overdue = pending.filter((x) => x.t.due && x.t.due < today).length
 
+  const fallbackReply = (asked: string) => {
+    if (/先做|今天|下一步|排/.test(asked)) {
+      if (overdue) return `当前有 ${overdue} 项逾期任务，建议先处理最接近截止日的一项：「${nextTask?.t.title || '逾期任务'}」。完成后再安排新的学习。`
+      if (nextTask) return `建议先推进「${nextTask.t.title}」，预计 ${nextTask.t.est_hours} 小时，截止 ${fmtDate(nextTask.t.due)}。一次只推进 1–2 项。`
+      return '当前任务都已完成，可以回顾成长分析，或者为下一阶段创建新目标。'
+    }
+    if (/进度|正常|落后/.test(asked) && s) {
+      return `已完成 ${s.done}/${s.total}（${s.pct}%），时间进度约 ${s.pace}%。${s.pct >= s.pace ? '目前略快于计划，可以继续打磨成果质量。' : '建议先集中完成当前阶段，减少同时推进的任务数。'}`
+    }
+    return data?.insight || '先告诉我你现在最想推进的目标，我会结合任务与进度给出下一步建议。'
+  }
+
+  const askHome = async (preset?: string) => {
+    const asked = (preset ?? question).trim()
+    if (!asked || asking) return
+    setQuestion(asked)
+    setAsking(true)
+    setReply(null)
+    try {
+      const res = await api.chat(asked, {
+        route: 'home',
+        page_tip: '根据当前目标、完成率和逾期情况给出下一步建议。',
+        summary: s ?? null,
+        active_goal: {
+          title: goal.title,
+          feasibility: goal.feasibility,
+          deadline: goal.deadline,
+        },
+        insight: data?.insight ?? null,
+      })
+      setReply({
+        text: res.answer || fallbackReply(asked),
+        engine: res.engine,
+        fallback: res.fallback,
+      })
+    } catch {
+      setReply({ text: fallbackReply(asked), engine: 'rule-based', fallback: true })
+    } finally {
+      setAsking(false)
+    }
+  }
+
   return (
     <div className="wrap">
       <div className="page-head">
         <div>
           <h1>
-            {greet()}，{me.name} 👋
+            {greet()}，{me.name}
           </h1>
           <div className="sub">
             今天是 {fmtDate(today)}，距离目标还有 {left} 天
@@ -92,32 +150,58 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
         </div>
       </div>
 
-      <div className="ask-box">
+      <div className={`ask-box home-ask-box${asking ? ' is-asking' : ''}`}>
+        <div className="home-ask-kicker">
+          <span className="tag primary">AI 学习指挥台</span>
+          <span>基于当前目标、任务与进度给出下一步建议</span>
+        </div>
         <div className="row">
           <input
-            placeholder="问点什么，比如：这周我该先做哪一项？"
+            value={question}
+            onChange={(event) => setQuestion(event.target.value)}
+            placeholder="问点什么，比如：今天最该先做哪一项？"
             onKeyDown={(e) => {
-              if (e.key === 'Enter') go('board')
+              if (e.key === 'Enter') void askHome()
             }}
           />
-          <button className="go" onClick={() => go('board')} aria-label="开始">
+          <button className="go" onClick={() => void askHome()} aria-label="向 AI 提问" disabled={asking || !question.trim()}>
             <Icon name="arrow" />
           </button>
         </div>
         <div className="pill-row">
-          <button className="pill" onClick={() => go('board')}>
-            <span className="emo">✅</span>今天做什么
+          <button className="pill" onClick={() => void askHome('今天最该先做哪一项？')}>
+            <span className="pill-index">01</span>今天做什么
           </button>
           <button className="pill" onClick={() => go('roadmap')}>
-            <span className="emo">🗺️</span>看成长路线
+            <span className="pill-index">02</span>看成长路线
           </button>
           <button className="pill" onClick={() => go('analysis')}>
-            <span className="emo">📈</span>看看我的进步
+            <span className="pill-index">03</span>看看我的进步
           </button>
           <button className="pill" onClick={() => go('goals')}>
-            <span className="emo">🎯</span>换个目标
+            <span className="pill-index">04</span>换个目标
           </button>
         </div>
+        {asking && (
+          <div className="home-ai-loading" role="status">
+            <span className="thinking-dots"><i /><i /><i /></span>
+            <span>正在读取目标与进度…</span>
+            <Skeleton lines={2} />
+          </div>
+        )}
+        {reply && !asking && (
+          <div className="home-ai-reply">
+            <span className="home-ai-avatar">AI</span>
+            <div>
+              <div className="home-ai-reply-meta">
+                <b>{reply.engine === 'deepseek' ? 'DeepSeek 实时回答' : '本地规则回答'}</b>
+                {reply.fallback && <span>模型不可用，已自动降级</span>}
+              </div>
+              <p>{reply.text}</p>
+            </div>
+            <button className="home-ai-dismiss" onClick={() => setReply(null)} aria-label="收起回答">×</button>
+          </div>
+        )}
       </div>
 
       <div className="section-head">
@@ -129,7 +213,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
 
       <div className="grid g3">
         <div className="tile tile-violet" onClick={() => go('roadmap')} style={{ cursor: 'pointer' }}>
-          <span className="tile-emoji">🚀</span>
+          <span className="tile-index">01</span>
           <div className="tile-title">{currentMs ? currentMs.title : '全部阶段已完成'}</div>
           <div className="tile-sub">
             第 {plan ? plan.milestones.indexOf(currentMs!) + 1 : 1} 阶段 · {msDone}/{currentMs?.tasks.length ?? 0} 项完成
@@ -140,7 +224,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
         </div>
 
         <div className="tile tile-amber" onClick={() => go('board')} style={{ cursor: 'pointer' }}>
-          <span className="tile-emoji">⏰</span>
+          <span className="tile-index">02</span>
           <div className="tile-title">{nextTask ? nextTask.t.title : '今天的任务都完成了'}</div>
           <div className="tile-sub">
             {nextTask
@@ -153,7 +237,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
         </div>
 
         <div className="tile tile-mint" onClick={() => go('analysis')} style={{ cursor: 'pointer' }}>
-          <span className="tile-emoji">🏆</span>
+          <span className="tile-index">03</span>
           <div className="tile-title">
             {s?.avg_score ? `成果平均 ${s.avg_score} 分` : '还没有成果评价'}
           </div>
@@ -172,20 +256,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
 
       <div className="grid g2">
         <div className="card" style={{ padding: 18, display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-          <div
-            style={{
-              width: 52,
-              height: 52,
-              borderRadius: 16,
-              background: 'var(--blue-soft)',
-              display: 'grid',
-              placeItems: 'center',
-              fontSize: 26,
-              flex: 'none',
-            }}
-          >
-            🧭
-          </div>
+          <div className="partner-mark"><Icon name="route" /></div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 3 }}>成长规划师</div>
             <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
@@ -198,20 +269,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
         </div>
 
         <div className="card" style={{ padding: 18, display: 'flex', gap: 14, alignItems: 'flex-start' }}>
-          <div
-            style={{
-              width: 52,
-              height: 52,
-              borderRadius: 16,
-              background: 'var(--pink-soft)',
-              display: 'grid',
-              placeItems: 'center',
-              fontSize: 26,
-              flex: 'none',
-            }}
-          >
-            🔍
-          </div>
+          <div className="partner-mark clay"><Icon name="quote" /></div>
           <div style={{ flex: 1, minWidth: 0 }}>
             <div style={{ fontSize: 13.5, fontWeight: 700, marginBottom: 3 }}>成果评阅官</div>
             <div className="muted" style={{ fontSize: 11.5, lineHeight: 1.6 }}>
@@ -259,7 +317,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
               </div>
             ))
           ) : (
-            <p className="muted">所有任务都完成了 🎉 可以开始下一个目标。</p>
+            <p className="muted">所有任务都完成了，可以开始下一个目标。</p>
           )}
         </div>
 
@@ -294,7 +352,7 @@ export default function Home({ me, goals, activeId, go }: PageProps) {
           {unconfirmed > 0 && (
             <div className="card card-pad" style={{ background: 'var(--amber-soft)', borderColor: 'transparent' }}>
               <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
-                <span style={{ fontSize: 18 }}>💡</span>
+                <span className="notice-mark">!</span>
                 <div style={{ flex: 1, fontSize: 12.3, color: '#8A5A0A', lineHeight: 1.65 }}>
                   有 {unconfirmed} 条画像是我推断的，还没经你确认。确认后才参与排计划。
                   <button className="btn btn-sm btn-ghost" style={{ marginLeft: 8 }} onClick={() => go('profile')}>

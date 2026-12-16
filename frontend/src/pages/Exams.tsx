@@ -90,7 +90,7 @@ export default function ExamsPage({ go }: PageProps) {
     <div className="wrap">
       <div className="page-head">
         <div>
-          <h1>考试与成绩 🏆</h1>
+          <h1>考试与成绩</h1>
           <div className="sub">设目标分，考后填实际分——看看努力有没有变成结果。</div>
         </div>
         <button className="btn btn-primary" onClick={openNew}><Icon name="plus" /> 添加考试</button>
@@ -112,7 +112,7 @@ export default function ExamsPage({ go }: PageProps) {
 
       {rows.length === 0 ? (
         <div className="card card-pad" style={{ textAlign: 'center', padding: '48px 20px' }}>
-          <div style={{ fontSize: 40 }}>🏆</div>
+          <div className="empty-monogram">成绩</div>
           <h3 style={{ marginTop: 10 }}>{tab === 'scored' ? '还没有成绩记录' : '还没有考试安排'}</h3>
           <p className="muted" style={{ fontSize: 12, marginTop: 6 }}>
             {tab === 'scored' ? '考完试回来填实际分，看看距离目标差多少。' : '添加一场考试，设好目标分，倒计时就开始了。'}

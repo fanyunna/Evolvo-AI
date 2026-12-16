@@ -16,7 +16,6 @@ const todayISO = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
-const EMOJIS = ['🎯', '🚀', '📚', '💡', '🧩', '🌱']
 
 export default function GoalsPage({ goals, activeId, setActiveId, reload, go }: PageProps) {
   const [creating, setCreating] = useState(false)
@@ -38,7 +37,7 @@ export default function GoalsPage({ goals, activeId, setActiveId, reload, go }: 
     <div className="wrap">
       <div className="page-head">
         <div>
-          <h1>我的目标 🎯</h1>
+          <h1>我的目标</h1>
           <div className="sub">目标先经过 AI 可行性分析，再由你确认是否生成正式路线</div>
         </div>
         <button className="btn btn-primary" onClick={() => setCreating(true)}>
@@ -80,7 +79,7 @@ export default function GoalsPage({ goals, activeId, setActiveId, reload, go }: 
                     background: on ? 'var(--violet-soft)' : 'var(--bg-2)',
                   }}
                 >
-                  {EMOJIS[gi % EMOJIS.length]}
+                  {String(gi + 1).padStart(2, '0')}
                 </div>
 
                 <div style={{ flex: 1, minWidth: 0 }}>
@@ -141,7 +140,7 @@ export default function GoalsPage({ goals, activeId, setActiveId, reload, go }: 
                           }
                         }}
                       >
-                        📅 导出日历
+                        导出日历
                       </button>
                     </>
                   ) : (
@@ -176,7 +175,7 @@ export default function GoalsPage({ goals, activeId, setActiveId, reload, go }: 
                       }}
                     >
                       <div style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--violet)', marginBottom: 7 }}>
-                        🔍 AI 目标分析
+                        AI 目标分析
                       </div>
                       <div className="stack" style={{ gap: 6, fontSize: 12.3, color: 'var(--ink-2)' }}>
                         {g.analysis.gaps.map((t) => (
@@ -195,7 +194,7 @@ export default function GoalsPage({ goals, activeId, setActiveId, reload, go }: 
                       }}
                     >
                       <div style={{ fontSize: 11.5, fontWeight: 700, color: '#12856A', marginBottom: 7 }}>
-                        ✅ 优化建议
+                        优化建议
                       </div>
                       <div className="stack" style={{ gap: 6, fontSize: 12.3, color: 'var(--ink-2)' }}>
                         {g.analysis.suggestions.map((t) => (
@@ -219,7 +218,7 @@ export default function GoalsPage({ goals, activeId, setActiveId, reload, go }: 
         style={{ marginTop: 16, background: 'var(--amber-soft)', borderColor: 'transparent', padding: '15px 18px' }}
       >
         <div style={{ display: 'flex', gap: 10, fontSize: 12.3, color: '#8A5A0A', lineHeight: 1.75 }}>
-          <span style={{ flex: 'none', fontSize: 15 }}>📌</span>
+          <span className="notice-mark" style={{ flex: 'none' }}>i</span>
           <div>
             <b>产品规则：</b>AI 生成的目标分析与路线都只是草稿。必须由你确认后，才会写入正式计划；
             已完成的里程碑不会因为重新规划而被删除。

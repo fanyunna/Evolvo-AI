@@ -63,7 +63,7 @@ export default function RoadmapPage({ goals, activeId, go, reload }: PageProps) 
     <div className="wrap">
       <div className="page-head">
         <div>
-          <h1>成长路线 🗺️</h1>
+          <h1>成长路线</h1>
           <div className="sub">
             {plan.milestones.length} 个阶段 · {all.length} 项任务 · 已完成 {done} 项 · 计划版本 v{plan.version}
           </div>

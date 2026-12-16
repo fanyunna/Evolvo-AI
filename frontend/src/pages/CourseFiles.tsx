@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { getToken } from '../lib/api'
 import { readCourseResponse } from '../lib/courseResponse'
 import { fileToBase64, MAX_UPLOAD_BYTES } from '../lib/files'
+import Icon from '../components/Icon'
 import './course-files-batch.css'
 
 interface Attachment { id: number; filename: string; size: number }
@@ -152,32 +153,99 @@ export default function CourseFiles({ courseId }: { courseId: number | null }) {
       setProgress('')
     }
   }
-  return <div className="course-files">
-    <div className="course-files-heading"><strong>本地资料</strong><span>PDF、文档、课件与图片 · 支持一次选择多个文件 · 单个文件最大 20 MB</span></div>
-    <label className="course-file-add">
-      {busy ? (progress || '正在添加…') : '＋ 批量添加本地文件'}
-      <input type="file" multiple disabled={busy || courseId === null} accept=".pdf,.txt,.docx,.pptx,.xlsx,.png,.jpg,.jpeg" onChange={event => {
-        const selected = Array.from(event.target.files ?? [])
-        event.target.value = ''
-        if (selected.length) void importFiles(selected)
-      }} />
-    </label>
-    {courseId === null && <p>先保存课程，即可添加资料文件。</p>}
-    {files.map(file => <div key={file.id} className="course-file-row">
-      <div><strong>{file.filename}</strong><small>{(file.size / 1024 / 1024).toFixed(2)} MB</small></div>
-      <div><button type="button" onClick={() => open(file, false)}>打开</button>
-        <button type="button" onClick={() => open(file, true)}>下载</button>
-        <button type="button" disabled={busy} onClick={async () => {
-          if (!window.confirm('移除这份课程资料？')) return
-          setBusy(true)
-          try {
-            await request('/records/' + file.id, 'DELETE')
-            setFiles(previous => previous.filter(item => item.id !== file.id))
-            window.dispatchEvent(new Event('course-files-updated'))
-          } catch (error) { setMessage(error instanceof Error ? error.message : '移除失败') }
-          finally { setBusy(false) }
-        }}>移除</button></div>
-    </div>)}
-    <p role="status" className="course-files-status">{progress || message}</p>
-  </div>
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0)
+  return (
+    <div className="course-files course-files-refresh">
+      <div className="course-files-heading">
+        <div>
+          <span className="study-kicker">STEP 01 · 资料入库</span>
+          <h2>本地资料库</h2>
+          <p>PDF、Office、TXT 与图片支持一次多选；前端自动分批上传，单个文件最大 20 MB。</p>
+        </div>
+        <div className="course-files-stat">
+          <b>{files.length}</b>
+          <span>份资料 · {(totalBytes / 1024 / 1024).toFixed(2)} MB</span>
+        </div>
+      </div>
+
+      <div className="file-format-chips" aria-label="支持的文件格式">
+        <span>PDF</span><span>TXT</span><span>DOCX</span><span>PPTX</span><span>XLSX</span><span>PNG / JPG</span>
+      </div>
+
+      <label className={`course-file-add${busy ? ' busy' : ''}`}>
+        <span className="course-file-add-icon"><Icon name={busy ? 'refresh' : 'upload'} /></span>
+        <span>
+          <b>{busy ? (progress || '正在添加资料…') : '批量添加本地文件'}</b>
+          <small>{busy ? '请保持页面打开，正在逐批读取并上传' : '点击选择文件，或将多个文件一起选中；每批 ≤10 个 / ≤35 MB'}</small>
+        </span>
+        <input
+          type="file"
+          multiple
+          disabled={busy || courseId === null}
+          accept=".pdf,.txt,.docx,.pptx,.xlsx,.png,.jpg,.jpeg"
+          onChange={(event) => {
+            const selected = Array.from(event.target.files ?? [])
+            event.target.value = ''
+            if (selected.length) void importFiles(selected)
+          }}
+        />
+      </label>
+      {courseId === null && <p className="study-helper-note">先保存课程，即可添加资料文件。</p>}
+
+      {files.length === 0 ? (
+        <div className="file-empty">
+          <span className="file-empty-icon" aria-hidden="true"><Icon name="folder" /></span>
+          <div>
+            <b>资料库还是空的</b>
+            <p>先上传一份课件或笔记，再进入「问答与诊断」生成带原文出处的回答和练习题。</p>
+          </div>
+        </div>
+      ) : (
+        <div className="course-file-list">
+          {files.map((file) => {
+            const extension = file.filename.split('.').pop()?.toUpperCase() || 'FILE'
+            const supportsQa = /\.(pdf|txt|docx|pptx)$/i.test(file.filename)
+            return (
+              <div key={file.id} className="course-file-row">
+                <div className="course-file-main">
+                  <span className="file-type-badge">{extension.slice(0, 4)}</span>
+                  <div>
+                    <strong>{file.filename}</strong>
+                    <small>
+                      {(file.size / 1024 / 1024).toFixed(2)} MB · {supportsQa ? '支持有据问答' : '仅保存 / 下载'}
+                    </small>
+                  </div>
+                </div>
+                <div className="course-file-actions">
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => open(file, false)}>打开</button>
+                  <button type="button" className="btn btn-sm btn-ghost" onClick={() => open(file, true)}>下载</button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost danger-text"
+                    disabled={busy}
+                    onClick={async () => {
+                      if (!window.confirm('移除这份课程资料？')) return
+                      setBusy(true)
+                      try {
+                        await request('/records/' + file.id, 'DELETE')
+                        setFiles((previous) => previous.filter((item) => item.id !== file.id))
+                        window.dispatchEvent(new Event('course-files-updated'))
+                      } catch (error) {
+                        setMessage(error instanceof Error ? error.message : '移除失败')
+                      } finally {
+                        setBusy(false)
+                      }
+                    }}
+                  >
+                    移除
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {(progress || message) && <p role="status" className="course-files-status">{progress || message}</p>}
+    </div>
+  )
 }

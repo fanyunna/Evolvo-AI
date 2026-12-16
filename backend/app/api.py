@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from . import ai_engine, llm
@@ -197,6 +197,110 @@ def log_event(db: Session, user_id: int, kind: str, text: str) -> None:
     db.add(ProgressLog(user_id=user_id, type=kind, text=text[:300]))
 
 
+def confirmed_facts(db: Session, user_id: int) -> list[ProfileFact]:
+    """只读取用户已经确认的画像事实，避免 AI 推断或未核对内容影响计划。"""
+    return list(db.scalars(select(ProfileFact).where(
+        ProfileFact.user_id == user_id,
+        ProfileFact.confirmed.is_(True),
+    ).order_by(ProfileFact.id)).all())
+
+
+def confirmed_fact_lines(db: Session, user_id: int) -> list[str]:
+    return [f"{fact.key}：{fact.value}"[:300] for fact in confirmed_facts(db, user_id)][:12]
+
+
+def compute_points(
+    user_id: int,
+    db: Session,
+    *,
+    goal_id: int | None = None,
+    start: datetime | None = None,
+) -> dict:
+    """统一积分口径：成长分析展示累计值，周报展示同一规则在时间窗口内的增量。"""
+    from .word_study import review_points
+
+    if start is None:
+        task_count_query = (
+            select(func.count(Task.id))
+            .join(Milestone, Task.milestone_id == Milestone.id)
+            .join(Plan, Milestone.plan_id == Plan.id)
+            .join(Goal, Plan.goal_id == Goal.id)
+            .where(Goal.user_id == user_id, Task.status == "done")
+        )
+        eval_count_query = (
+            select(func.count(Evaluation.id))
+            .join(Submission, Evaluation.submission_id == Submission.id)
+            .join(Task, Submission.task_id == Task.id)
+            .join(Milestone, Task.milestone_id == Milestone.id)
+            .join(Plan, Milestone.plan_id == Plan.id)
+            .join(Goal, Plan.goal_id == Goal.id)
+            .where(Goal.user_id == user_id)
+        )
+        if goal_id is not None:
+            task_count_query = task_count_query.where(Goal.id == goal_id)
+            eval_count_query = eval_count_query.where(Goal.id == goal_id)
+            goal_rows = [db.get(Goal, goal_id)]
+        else:
+            goal_rows = list(db.scalars(select(Goal).where(Goal.user_id == user_id)).all())
+
+        tasks_done = int(db.scalar(task_count_query) or 0)
+        evaluations = int(db.scalar(eval_count_query) or 0)
+        stages_cleared = 0
+        for goal in goal_rows:
+            if goal is None:
+                continue
+            plan = current_plan(db, goal.id)
+            if plan:
+                stages_cleared += sum(
+                    1 for milestone in plan.milestones
+                    if milestone.tasks and all(task.status == "done" for task in milestone.tasks)
+                )
+        focus_count = int(db.scalar(select(func.count(ProgressLog.id)).where(
+            ProgressLog.user_id == user_id, ProgressLog.type == "focus",
+        )) or 0)
+        homework_done = int(db.scalar(select(func.count(Homework.id)).where(
+            Homework.user_id == user_id, Homework.status == "done",
+        )) or 0)
+        exams_passed = int(db.scalar(select(func.count(Exam.id)).where(
+            Exam.user_id == user_id,
+            Exam.actual_score.is_not(None),
+            Exam.actual_score >= Exam.target_score,
+        )) or 0)
+        word_points = review_points(user_id, db)
+    else:
+        logs = list(db.scalars(select(ProgressLog).where(
+            ProgressLog.user_id == user_id,
+            ProgressLog.created_at >= start,
+        )).all())
+        tasks_done = len({item.text for item in logs if item.type == "task"})
+        evaluations = len({item.text for item in logs if item.type == "eval"})
+        stages_cleared = 0
+        focus_count = sum(1 for item in logs if item.type == "focus")
+        homework_done = int(db.scalar(select(func.count(Homework.id)).where(
+            Homework.user_id == user_id,
+            Homework.status == "done",
+            Homework.done_at >= start,
+        )) or 0)
+        exams_passed = int(db.scalar(select(func.count(Exam.id)).where(
+            Exam.user_id == user_id,
+            Exam.actual_score.is_not(None),
+            Exam.actual_score >= Exam.target_score,
+            Exam.recorded_at >= start,
+        )) or 0)
+        word_points = review_points(user_id, db, start.date())
+
+    breakdown = {
+        "tasks": tasks_done * 20,
+        "evaluations": evaluations * 15,
+        "stages": stages_cleared * 50,
+        "focus": focus_count * 5,
+        "homeworks": homework_done * 10,
+        "exams": exams_passed * 15,
+        "words": word_points,
+    }
+    return {**breakdown, "total": sum(breakdown.values())}
+
+
 def owned_goal(db: Session, user_id: int, goal_id: int) -> Goal:
     goal = db.get(Goal, goal_id)
     if goal is None or goal.user_id != user_id:
@@ -358,14 +462,15 @@ def create_goal(body: GoalIn, user: User = Depends(get_current_user), db: Sessio
     if body.deadline <= date.today():
         raise HTTPException(status_code=400, detail="完成时间必须晚于今天")
     profile = user.profile
-    facts = db.scalars(select(ProfileFact).where(ProfileFact.user_id == user.id)).all()
+    facts = confirmed_facts(db, user.id)
     analysis = ai_engine.analyze_goal(
         title=body.title,
         detail=body.detail,
         deadline=body.deadline,
         weekly_hours=profile.weekly_hours if profile else 8,
         skill_count=len(profile.skills or []) if profile else 0,
-        fact_count=len(list(facts)),
+        fact_count=len(facts),
+        profile_facts=[f"{fact.key}：{fact.value}"[:300] for fact in facts][:12],
     )
     goal = Goal(
         user_id=user.id,
@@ -392,6 +497,7 @@ def generate_plan(goal_id: int, user: User = Depends(get_current_user), db: Sess
     blueprint = ai_engine.build_plan_blueprint(
         track, max(goal.created_at, date.today()), goal.deadline,
         goal_title=goal.title, goal_detail=goal.detail or "",
+        profile_facts=confirmed_fact_lines(db, user.id),
     )
     plan = Plan(goal_id=goal.id, version=1)
     db.add(plan)
@@ -596,9 +702,9 @@ def analysis(goal_id: int | None = None, user: User = Depends(get_current_user),
     def clamp(v, lo, hi):
         return max(lo, min(hi, round(v)))
 
-    facts = db.scalars(select(ProfileFact).where(ProfileFact.user_id == user.id)).all()
+    facts = confirmed_facts(db, user.id)
     abilities = [
-        {"k": "目标清晰度", "v": 88 if len(list(facts)) >= 4 else 66 if len(list(facts)) >= 2 else 38},
+        {"k": "目标清晰度", "v": 88 if len(facts) >= 4 else 66 if len(facts) >= 2 else 38},
         {"k": "执行稳定性", "v": clamp(60 + (pct - pace) * 1.5 - overdue * 7, 12, 98)},
         {"k": "成果质量", "v": avg_score},
         {"k": "投入强度", "v": clamp(hours / max(1, expected) * 100, 10, 100)},
@@ -642,10 +748,8 @@ def analysis(goal_id: int | None = None, user: User = Depends(get_current_user),
     exam_passed = sum(1 for e in scored_exams if e.actual_score >= e.target_score)
     achievement = round(exam_passed / len(scored_exams) * 100) if scored_exams else 0
     from .word_study import review_points
-    points = (review_points(user.id, db) +
-        done * 20 + len(scores) * 15 + stages_cleared * 50
-        + focus_count * 5 + hw_done * 10 + exam_passed * 15
-    )
+    point_breakdown = compute_points(user.id, db, goal_id=goal.id)
+    points = point_breakdown["total"]
     badges = [
         {"key": "first", "name": "初次行动", "emoji": "🌱", "got": done >= 1, "condition": "完成 1 项任务"},
         {"key": "streak", "name": "连续一周", "emoji": "🔥", "got": streak >= 7, "condition": "连续 7 天有行动"},
@@ -1381,8 +1485,8 @@ def weekly_report(user: User = Depends(get_current_user), db: Session = Depends(
         daily[d] = daily.get(d, 0) + 1
 
     task_done = count("task") + count("eval")
-    from .word_study import review_points
-    points = review_points(user.id, db, monday) + task_done * 20 + count("eval") * 15 + count("focus") * 5 + len(hw_done_week) * 10
+    point_breakdown = compute_points(user.id, db, start=start_dt)
+    points = point_breakdown["total"]
 
     highlights: list[str] = []
     if count("course"):

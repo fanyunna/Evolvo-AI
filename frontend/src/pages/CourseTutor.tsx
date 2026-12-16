@@ -76,7 +76,7 @@ export default function CourseTutor({ courseId }: { courseId: number }) {
     } catch (error) { setMessage(error instanceof Error ? error.message : '导出失败') }
   }
 
-  return <section style={{ marginTop: 28 }}>
+  return <section className="course-tutor-panel">
     <h2>课程辅导</h2>
     <label>上传题目或手写草稿（PNG / JPEG，最大 5 MB）
       <input type="file" accept="image/png,image/jpeg" disabled={busy} onChange={async event => {
@@ -112,10 +112,10 @@ export default function CourseTutor({ courseId }: { courseId: number }) {
         <option value="hint">提示方向</option><option value="steps">逐步分析</option>
         <option value="solution">完整解析</option><option value="check">理解检查</option>
       </select></label>
-      <button disabled={busy || !question.trim()}>{busy ? '正在分析…' : '开始辅导'}</button>
+      <button className="btn btn-primary" disabled={busy || !question.trim()}>{busy ? '正在分析…' : '开始辅导'}</button>
     </form>
     <p role="status">{message}</p>
-    {[...turns].reverse().map(turn => <article id={"turn-" + turn.id} key={turn.id} style={{ padding: 16, margin: '16px 0', border: '1px solid #aaa', borderRadius: 12 }}>
+    {[...turns].reverse().map(turn => <article id={"turn-" + turn.id} key={turn.id} className="tutor-turn">
       <h3>{turn.question}</h3>
       <p style={{ whiteSpace: 'pre-wrap' }}>我的尝试：{turn.attempt || '未填写'}</p>
       <p style={{ whiteSpace: 'pre-wrap' }}>{turn.answer}</p>
