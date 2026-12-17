@@ -17,6 +17,17 @@ from .db import get_db
 from .models import User, LearningRecord, CoursePractice, PracticeAttempt
 from .learning import find_record
 from . import llm
+from .rag import advanced_retrieve, cached_passages, clear_cache
+
+def _file_signature(course_id, file_id, db) -> str:
+    """切片缓存签名：文件记录 id + 创建时间。文件被删除重建时签名变化，缓存自动失效。"""
+    record = db.scalar(select(LearningRecord).where(
+        LearningRecord.id == file_id, LearningRecord.course_id == course_id,
+        LearningRecord.kind == "attachment"))
+    if record is None:
+        return "missing"
+    return f"{record.id}:{record.created_at.isoformat() if record.created_at else ''}"
+
 
 def passages(course_id, file_id, user, db):
     owned_course(course_id, user, db)
@@ -97,16 +108,14 @@ def retrieve(chunks, question):
     return (relevant or list(chunks))[:6]
 
 
-def select_review_chunks(chunks: list[dict], topic: str, limit: int = 18) -> list[dict]:
-    """从多份资料中挑出覆盖面更均匀的复习片段。"""
-    terms = query_terms(topic)
-    if terms:
-        ordered = [
-            chunk for _, chunk in sorted(
-                enumerate(chunks),
-                key=lambda pair: (-_chunk_score(pair[1], terms), pair[0]),
-            )
-        ]
+def select_review_chunks(chunks: list[dict], topic: str, limit: int = 18, queries: list[str] | None = None) -> list[dict]:
+    """从多份资料中挑出覆盖面更均匀的复习片段。
+    queries 为进阶检索改写出的多个检索式；给出时按多路命中合并打分，提升召回。"""
+    terms_list = [query_terms(q) for q in (queries or [topic])]
+    if any(terms_list):
+        def relevance(chunk):
+            return sum(_chunk_score(chunk, terms) for terms in terms_list)
+        ordered = [chunk for _, chunk in sorted(enumerate(chunks), key=lambda pair: (-relevance(pair[1]), pair[0]))]
     else:
         ordered = list(chunks)
 
@@ -266,24 +275,49 @@ def cited_sources(ids, chunks):
         raise HTTPException(502, "模型引用不存在的资料片段，请重试")
     return [lookup[value] for value in dict.fromkeys(ids)]
 
+
+def with_inline_citations(answer: str, sources: list) -> str:
+    """让回答正文里的 [n] 角标与 sources 顺序一致；模型没写角标时在末尾补一排。
+
+    sources 已按 source_ids 顺序去重，因此正文 [n] 直接对应 sources[n-1]。
+    """
+    answer = (answer or "").strip()
+    if not sources:
+        return answer
+    pattern = re.compile(r"\[(\d+)\]")
+    matches = [int(m.group(1)) for m in pattern.finditer(answer)]
+    valid = [n for n in matches if 1 <= n <= len(sources)]
+    if not valid:
+        tail = "".join(f"[{i}]" for i in range(1, len(sources) + 1))
+        return f"{answer}\n\n依据片段：{tail}"
+    return answer
+
 class SourceInput(BaseModel):
     file_id: int
     question: str = Field(min_length=1, max_length=2000)
 
 @router.post("/courses/{course_id}/source-chat")
 def source_chat(course_id: int, payload: SourceInput, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    chunks = retrieve(passages(course_id, payload.file_id, user, db), payload.question)
-    result = model_json('返回 {"answer":"回答文字","source_ids":[引用片段id]}，无法回答时也解释资料缺口并列出检查过的片段。',
-                        {"question": payload.question, "sources": chunks})
+    # 进阶检索：缓存切片 → 查询改写 → 多路召回 → 重排；失败自动降级，溯源 id 保持一致。
+    all_chunks = cached_passages(course_id, payload.file_id, user, db,
+                                 _file_signature(course_id, payload.file_id, db), passages)
+    chunks, _rag_info = advanced_retrieve(all_chunks, payload.question)
+    result = model_json(
+        '返回 {"answer":"回答文字","source_ids":[引用片段id]}。'
+        '回答文字里要在每个关键论断后用 [1]、[2] 标注依据，数字对应 source_ids 中的第几个片段（从1开始）。'
+        '无法回答时也解释资料缺口并列出检查过的片段。',
+        {"question": payload.question, "sources": chunks,
+         "source_ids": [c["id"] for c in chunks]})
     if not isinstance(result.get("answer"), str) or not result["answer"].strip():
         raise HTTPException(502, "回答内容为空")
     sources = cited_sources(result.get("source_ids"), chunks)
+    answer = with_inline_citations(result["answer"], sources)
     record = LearningRecord(course_id=course_id, kind="source_chat", data={
-        "title": payload.question, "content": result["answer"], "sources": sources,
+        "title": payload.question, "content": answer, "sources": sources,
         "status": "done", "due": date.today().isoformat(), "minutes": 5})
     db.add(record)
     db.commit()
-    return {"answer": result["answer"], "sources": sources}
+    return {"answer": answer, "sources": sources}
 
 def practice_data(practice):
     return {"id": practice.id, "question": practice.question, "options": practice.options,
@@ -292,7 +326,11 @@ def practice_data(practice):
 
 @router.post("/courses/{course_id}/practice/generate")
 def generate_practice(course_id: int, payload: SourceInput, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    chunks = retrieve(passages(course_id, payload.file_id, user, db), payload.question)
+    # 出题的 question 本身就是明确检索词，用缓存 + 基础检索即可：
+    # 避免为改写/重排多花 LLM 调用（出题+校验已有两次调用），保持成本可控。
+    all_chunks = cached_passages(course_id, payload.file_id, user, db,
+                                 _file_signature(course_id, payload.file_id, db), passages)
+    chunks = retrieve(all_chunks, payload.question)
     result = model_json('按主题生成一道有唯一正确选项的诊断选择题。返回 {"question":"题目","options":["选项1","选项2","选项3","选项4"],"correct":0,"explanation":"解释正确答案及易混点","source_ids":[id]}。correct为0至3索引。答案必须有原文支持。',
                         {"topic": payload.question, "sources": chunks})
     options = result.get("options")
@@ -429,11 +467,14 @@ def generate_review_set(
 
     chunks: list[dict] = []
     for file_id in file_ids[:8]:
-        for chunk in passages(course_id, file_id, user, db):
+        file_chunks = cached_passages(course_id, file_id, user, db,
+                                      _file_signature(course_id, file_id, db), passages)
+        for chunk in file_chunks:
             chunks.append({**chunk, "id": len(chunks) + 1})
     if not chunks:
         raise HTTPException(422, "所选资料没有可提取的正文")
-    selected = select_review_chunks(chunks, payload.topic, limit=min(18, max(8, payload.count * 3)))
+    topic = payload.topic or "期末重点"
+    selected = select_review_chunks(chunks, topic, limit=min(18, max(8, payload.count * 3)))
     if not selected:
         raise HTTPException(422, "资料中没有找到适合出题的内容")
 
@@ -648,9 +689,59 @@ def list_practice(course_id: int, user: User = Depends(get_current_user), db: Se
             CoursePractice.course_id == course_id).order_by(CoursePractice.due_date, CoursePractice.id)).all():
         attempts = db.scalars(select(PracticeAttempt).where(PracticeAttempt.practice_id == practice.id)
                               .order_by(PracticeAttempt.id.desc()).limit(10)).all()
-        result.append({**practice_data(practice), "history": [
+        wrong_count = sum(1 for attempt in attempts if attempt.result.get("correct") is False)
+        result.append({**practice_data(practice),
+                       "attempt_count": len(attempts),
+                       "wrong_count": wrong_count,
+                       "ever_wrong": wrong_count > 0,
+                       "history": [
             {"date": attempt.created_at.isoformat(), **attempt.result} for attempt in attempts]})
     return result
+
+@router.get("/courses/{course_id}/practice/export")
+def export_practice(course_id: int, scope: str = "all", user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """导出题库/错题本的完整数据（含答案与解析），供前端生成 Markdown 或打印 PDF。
+    scope: all=全部, wrong=错题本, review=待复习, mastered=已掌握。"""
+    course = owned_course(course_id, user, db)
+    if scope not in ("all", "wrong", "review", "mastered"):
+        raise HTTPException(400, "导出范围无效")
+    today = date.today()
+    items = []
+    for practice in db.scalars(select(CoursePractice).where(
+            CoursePractice.course_id == course_id).order_by(CoursePractice.due_date, CoursePractice.id)).all():
+        attempts = db.scalars(select(PracticeAttempt).where(PracticeAttempt.practice_id == practice.id)
+                              .order_by(PracticeAttempt.id.desc()).limit(10)).all()
+        wrong_count = sum(1 for attempt in attempts if attempt.result.get("correct") is False)
+        latest = attempts[0].result if attempts else None
+        independent = bool(latest and latest.get("correct") and not latest.get("used_hint")
+                           and (latest.get("confidence") or 2) >= 2)
+        attempts_num = len(attempts)
+        mastery = "mastered" if independent else ("practicing" if attempts_num >= 2 else ("exposed" if attempts_num == 1 else "untouched"))
+        if scope == "wrong" and wrong_count == 0:
+            continue
+        if scope == "mastered" and mastery != "mastered":
+            continue
+        if scope == "review" and mastery == "mastered":
+            continue
+        answer_index = practice.correct
+        options = practice.options
+        items.append({
+            "question": practice.question,
+            "options": options,
+            "correct": answer_index,
+            "answer": options[answer_index] if isinstance(options, list) and 0 <= answer_index < len(options) else "",
+            "explanation": practice.explanation,
+            "sources": practice.sources,
+            "due": practice.due_date.isoformat(),
+            "mastery": mastery,
+            "wrong_count": wrong_count,
+            "attempt_count": attempts_num,
+            "variant_of": getattr(practice, "variant_of", None),
+            "due_today": practice.due_date <= today,
+            "history": [{"date": attempt.created_at.isoformat(), **attempt.result} for attempt in attempts],
+        })
+    return {"course_name": course.name, "scope": scope, "total": len(items), "items": items}
+
 
 class AttemptInput(BaseModel):
     choice: int = Field(ge=0, le=3)
@@ -660,13 +751,18 @@ class AttemptInput(BaseModel):
     version: int = Field(ge=0)
     request_id: str = Field(min_length=8, max_length=80)
 
-@router.post("/courses/{course_id}/practice/{practice_id}/answer")
-def answer_practice(course_id: int, practice_id: int, payload: AttemptInput,
-                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    owned_course(course_id, user, db)
+class _AttemptConflict(Exception):
+    """单题作答失败；携带状态码与提示，单题/批量接口统一转换为 HTTP 错误。"""
+    def __init__(self, status: int, detail: str):
+        self.status = status
+        self.detail = detail
+
+
+def _apply_attempt(course_id: int, practice_id: int, payload, db: Session) -> dict:
+    """单题作答核心逻辑：幂等、乐观锁、间隔复习。成功即提交，供单题与批量接口共用。"""
     practice = db.scalar(select(CoursePractice).where(CoursePractice.id == practice_id, CoursePractice.course_id == course_id))
     if practice is None:
-        raise HTTPException(404, "练习不存在")
+        raise _AttemptConflict(404, "练习不存在")
     previous = db.scalar(select(PracticeAttempt).where(
         PracticeAttempt.practice_id == practice_id, PracticeAttempt.request_id == payload.request_id))
     if previous:
@@ -689,15 +785,50 @@ def answer_practice(course_id: int, practice_id: int, payload: AttemptInput,
         execution_options={"synchronize_session": False})
     if changed.rowcount != 1:
         db.rollback()
-        raise HTTPException(409, "练习已提交或已更新，请刷新")
+        raise _AttemptConflict(409, "练习已提交或已更新，请刷新")
     db.add(PracticeAttempt(practice_id=practice_id, request_id=payload.request_id, result=result))
     try:
         db.commit()
     except IntegrityError:
         db.rollback()
-        raise HTTPException(409, "本次作答已处理，请刷新")
+        raise _AttemptConflict(409, "本次作答已处理，请刷新")
     db.expire_all()
     return result
+
+
+@router.post("/courses/{course_id}/practice/{practice_id}/answer")
+def answer_practice(course_id: int, practice_id: int, payload: AttemptInput,
+                    user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    owned_course(course_id, user, db)
+    try:
+        return _apply_attempt(course_id, practice_id, payload, db)
+    except _AttemptConflict as exc:
+        raise HTTPException(exc.status, exc.detail)
+
+
+class BatchAttemptItem(AttemptInput):
+    practice_id: int = Field(ge=1)
+
+
+class BatchAnswerIn(BaseModel):
+    items: list[BatchAttemptItem] = Field(min_length=1, max_length=50)
+
+
+@router.post("/courses/{course_id}/practice/answer-batch")
+def answer_practice_batch(course_id: int, payload: BatchAnswerIn,
+                          user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """一次提交多题作答。逐题独立提交，某题失败不影响其他题（部分成功）。"""
+    owned_course(course_id, user, db)
+    results: dict[str, dict] = {}
+    errors: dict[str, str] = {}
+    for item in payload.items:
+        key = str(item.practice_id)
+        try:
+            results[key] = _apply_attempt(course_id, item.practice_id, item, db)
+        except _AttemptConflict as exc:
+            errors[key] = exc.detail
+    return {"results": results, "errors": errors,
+            "succeeded": len(results), "failed": len(errors)}
 
 
 

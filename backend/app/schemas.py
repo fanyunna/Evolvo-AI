@@ -131,3 +131,13 @@ class ReviewRecordIn(BaseModel):
     known: int = Field(ge=0, le=500)
     fuzzy: int = Field(ge=0, le=500)
     forgot: int = Field(ge=0, le=500)
+
+
+class AssessmentStartIn(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    detail: str = Field(default="", max_length=1000)
+
+
+class AssessmentScoreIn(BaseModel):
+    questions: list[dict] = Field(min_length=1, max_length=10)
+    answers: list[int] = Field(min_length=1, max_length=10)

@@ -3,7 +3,7 @@ import type { PageProps } from '../App'
 import { toast } from '../components/ui'
 import { api, setToken } from '../lib/api'
 import { getTheme, setTheme, type Theme } from '../lib/theme'
-import type { AiStatus } from '../lib/types'
+import type { AiStatus, DoctorResult } from '../lib/types'
 
 export default function SettingsPage({ me, reload }: PageProps) {
   const [ai, setAi] = useState<AiStatus | null>(null)
@@ -17,6 +17,20 @@ export default function SettingsPage({ me, reload }: PageProps) {
   const [busy, setBusy] = useState(false)
   const [theme, setThemeState] = useState<Theme>(getTheme())
   const fileRef = useRef<HTMLInputElement>(null)
+  const [doctor, setDoctor] = useState<DoctorResult | null>(null)
+  const [doctorBusy, setDoctorBusy] = useState(false)
+
+  const runDoctor = async () => {
+    setDoctorBusy(true)
+    try {
+      const res = await api.doctor()
+      setDoctor(res)
+    } catch {
+      toast('自检失败，请确认后端服务正常运行')
+    } finally {
+      setDoctorBusy(false)
+    }
+  }
 
   const changeTheme = (t: Theme) => {
     setTheme(t)
@@ -209,6 +223,37 @@ export default function SettingsPage({ me, reload }: PageProps) {
               模型名推荐 <code style={{ fontFamily: 'var(--mono)' }}>deepseek-flash</code>
               并重启服务即可，无需改代码。密钥只留在服务端，不会下发到浏览器。
             </p>
+          )}
+        </div>
+
+        <div className="card card-pad">
+          <div className="card-head">
+            <h3>系统自检</h3>
+            {doctor && (
+              <span className={`tag ${doctor.summary.healthy ? 'ok' : 'danger'}`}>
+                {doctor.summary.healthy ? '环境正常' : `${doctor.summary.failed} 项异常`}
+              </span>
+            )}
+          </div>
+          <p className="muted" style={{ lineHeight: 1.85, fontSize: 12, marginBottom: 10 }}>
+            换电脑或答辩前点一下，检查数据库、数据表、AI 引擎与文件解析依赖是否正常。密钥不会出现在结果里。
+          </p>
+          <button className="btn btn-primary btn-sm" onClick={runDoctor} disabled={doctorBusy}>
+            {doctorBusy ? '正在检查…' : '开始自检'}
+          </button>
+          {doctor && (
+            <div className="doctor-list">
+              {doctor.checks.map((check) => (
+                <div className={`doctor-row ${check.status}`} key={check.name}>
+                  <span className="doctor-dot" />
+                  <b>{check.name}</b>
+                  <span className="doctor-detail">{check.detail}</span>
+                  <span className="doctor-status">
+                    {check.status === 'ok' ? '通过' : check.status === 'warn' ? '提示' : '失败'}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 

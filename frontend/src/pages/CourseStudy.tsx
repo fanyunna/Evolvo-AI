@@ -21,6 +21,9 @@ interface Practice {
   due: string
   version: number
   variant_of: number | null
+  attempt_count?: number
+  wrong_count?: number
+  ever_wrong?: boolean
   history?: (Result & { date: string })[]
 }
 
@@ -34,11 +37,145 @@ interface Result {
   confidence?: number
 }
 
+interface ExportItem {
+  question: string
+  options: string[]
+  correct: number
+  answer: string
+  explanation: string
+  sources: Source[]
+  due: string
+  mastery: MasteryState
+  wrong_count: number
+  attempt_count: number
+  variant_of: number | null
+  due_today: boolean
+  history: (Result & { date: string })[]
+}
+interface ExportData {
+  course_name: string
+  scope: string
+  total: number
+  items: ExportItem[]
+}
+const EXPORT_SCOPE_LABEL: Record<BankFilter, string> = {
+  all: '全部题库', wrong: '错题本', review: '待复习', mastered: '已掌握',
+}
+
+const LETTERS = 'ABCDEFGH'
+
+function buildPracticeMarkdown(data: ExportData, scopeLabel: string): string {
+  const lines: string[] = []
+  lines.push(`# ${data.course_name} · 复习题库（${scopeLabel}）`, '')
+  lines.push(`> 导出时间：${new Date().toLocaleString('zh-CN')}　共 ${data.total} 题　下次复习日期由系统按掌握度安排`, '')
+  lines.push('---', '')
+  data.items.forEach((item, index) => {
+    const stateLabel = MASTERY_LABEL[item.mastery] || item.mastery
+    const flags = [stateLabel]
+    if (item.wrong_count > 0) flags.push(`曾答错 ${item.wrong_count} 次`)
+    lines.push(`## ${index + 1}. ${item.question}`, '')
+    lines.push(`> ${flags.join(' · ')}　下次复习：${fmtDate(item.due)}${item.due_today ? '（今日到期）' : ''}`, '')
+    item.options.forEach((option, i) => lines.push(`- ${LETTERS[i]}. ${option}`))
+    lines.push('', `**正确答案：${LETTERS[item.correct]}. ${item.answer}**`, '')
+    lines.push(`**解析：** ${item.explanation}`, '')
+    if (item.sources?.length) {
+      lines.push('**原文出处：**')
+      item.sources.forEach((source) => {
+        const loc = `${source.filename || '资料'} · ${source.location || ''}${source.page ? ` ${source.page}` : ''}`.trim()
+        lines.push(`- ${loc}${source.text ? `：${source.text.replace(/\s+/g, ' ').slice(0, 160)}` : ''}`)
+      })
+      lines.push('')
+    }
+    if (item.history?.length) {
+      lines.push('<details><summary>作答历史</summary>', '')
+      item.history.forEach((h) => lines.push(`- ${h.date.slice(0, 10)} · ${h.correct ? '答对' : '答错'} · ${h.diagnosis || ''} · 下次 ${fmtDate(h.due)}`))
+      lines.push('', '</details>', '')
+    }
+    lines.push('---', '')
+  })
+  return lines.join('\n')
+}
+
+function downloadFile(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1000)
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c))
+}
+
+function openPrintPage(data: ExportData, scopeLabel: string) {
+  const esc = escapeHtml
+  const cards = data.items.map((item, index) => {
+    const stateLabel = MASTERY_LABEL[item.mastery] || item.mastery
+    const flags = [stateLabel]
+    if (item.wrong_count > 0) flags.push(`曾答错 ${item.wrong_count} 次`)
+    const options = item.options.map((option, i) =>
+      `<li class="${i === item.correct ? 'right' : ''}"><b>${LETTERS[i]}.</b> ${esc(option)}${i === item.correct ? ' ✓' : ''}</li>`).join('')
+    const sources = item.sources?.length
+      ? `<div class="src"><b>原文出处</b>${item.sources.map((s) => `<div>${esc(s.filename || '资料')} · ${esc(s.location || '')}${s.page ? ' ' + s.page : ''}${s.text ? '<br><span>' + esc(s.text.replace(/\s+/g, ' ').slice(0, 180)) + '</span>' : ''}</div>`).join('')}</div>`
+      : ''
+    const history = item.history?.length
+      ? `<div class="hist"><b>作答历史</b>${item.history.map((h) => `<div>${esc(h.date.slice(0, 10))} · ${h.correct ? '答对' : '答错'} · ${esc(h.diagnosis || '')}</div>`).join('')}</div>`
+      : ''
+    return `<article class="card"><div class="meta">${index + 1}. ${esc(item.question)}<span class="flags">${esc(flags.join(' · '))}　下次复习 ${esc(fmtDate(item.due))}${item.due_today ? '（今日到期）' : ''}</span></div><ol class="opts">${options}</ol><p class="answer"><b>正确答案：${LETTERS[item.correct]}. ${esc(item.answer)}</b></p><p class="exp"><b>解析：</b>${esc(item.explanation)}</p>${sources}${history}</article>`
+  }).join('')
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(data.course_name)} · 复习题库（${esc(scopeLabel)}）</title><style>
+    @page{size:A4;margin:16mm}body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#1f2733;line-height:1.6;margin:0}
+    h1{font-size:20px;margin:0 0 4px}h2.sub{font-size:12px;font-weight:400;color:#667;margin:0 0 16px;padding-bottom:10px;border-bottom:2px solid #2f7d6e}
+    .card{break-inside:avoid;page-break-inside:avoid;border:1px solid #e3e8ee;border-radius:8px;padding:12px 14px;margin:0 0 12px}
+    .meta{font-weight:700;font-size:14px;margin-bottom:8px}.flags{display:block;font-weight:400;font-size:11px;color:#778;margin-top:2px}
+    .opts{margin:6px 0 10px;padding-left:22px}.opts li{margin:2px 0}.opts li.right{color:#1a7f5a;font-weight:700}
+    .answer,.exp{margin:4px 0;font-size:13px}.exp{color:#444}
+    .src,.hist{margin-top:8px;padding:8px 10px;background:#f6f8fa;border-radius:6px;font-size:11px;color:#555}
+    .src b,.hist b{display:block;color:#2f7d6e;margin-bottom:3px}.src div,.hist div{margin:2px 0}.src span{color:#889}
+    .no-print{position:fixed;top:10px;right:10px}@media print{.no-print{display:none}}
+  </style></head><body><button class="no-print" onclick="window.print()">打印 / 另存为 PDF</button><h1>${esc(data.course_name)} · 复习题库（${esc(scopeLabel)}）</h1><h2 class="sub">共 ${data.total} 题　导出时间 ${esc(new Date().toLocaleString('zh-CN'))}　下次复习日期由系统按掌握度安排</h2>${cards}</body></html>`
+  const win = window.open('', '_blank')
+  if (!win) return null
+  win.document.open()
+  win.document.write(html)
+  win.document.close()
+  return win
+}
+
 type BusyAction = 'answer' | 'exam' | 'submit' | 'variant' | null
 type StudyMode = 'bank' | 'ask'
-type BankFilter = 'all' | 'review' | 'mastered'
+type BankFilter = 'all' | 'wrong' | 'review' | 'mastered'
+type MasteryState = 'untouched' | 'exposed' | 'practicing' | 'mastered'
+const MASTERY_LABEL: Record<MasteryState, string> = {
+  untouched: '未接触', exposed: '已接触', practicing: '练习中', mastered: '已掌握',
+}
 
 const SUPPORTED_FILE = /\.(pdf|txt|docx|pptx)$/i
+
+async function openSourceFile(source: Source, courseId: number): Promise<void> {
+  if (!source.file_id) return
+  const tab = window.open('', '_blank')
+  try {
+    const response = await fetch('/api/courses/' + courseId + '/files/' + source.file_id, {
+      headers: { Authorization: 'Bearer ' + getToken() },
+    })
+    if (!response.ok) throw new Error('原文件无法打开，可能已被删除')
+    const url = URL.createObjectURL(await response.blob())
+    if (tab) {
+      tab.opener = null
+      tab.location.href = url + (source.location === '页' ? '#page=' + source.page : '')
+    }
+    setTimeout(() => URL.revokeObjectURL(url), 60000)
+  } catch (error) {
+    tab?.close()
+    throw error
+  }
+}
 
 function Sources({ sources, courseId }: { sources: Source[]; courseId: number }) {
   const [message, setMessage] = useState('')
@@ -61,20 +198,9 @@ function Sources({ sources, courseId }: { sources: Source[]; courseId: number })
               className="btn btn-sm btn-ghost"
               disabled={!source.file_id}
               onClick={async () => {
-                const tab = window.open('', '_blank')
                 try {
-                  const response = await fetch('/api/courses/' + courseId + '/files/' + source.file_id, {
-                    headers: { Authorization: 'Bearer ' + getToken() },
-                  })
-                  if (!response.ok) throw new Error('原文件无法打开，可能已被删除')
-                  const url = URL.createObjectURL(await response.blob())
-                  if (tab) {
-                    tab.opener = null
-                    tab.location.href = url + (source.location === '页' ? '#page=' + source.page : '')
-                  }
-                  setTimeout(() => URL.revokeObjectURL(url), 60000)
+                  await openSourceFile(source, courseId)
                 } catch (error) {
-                  tab?.close()
                   setMessage(error instanceof Error ? error.message : '打开失败')
                 }
               }}
@@ -86,6 +212,43 @@ function Sources({ sources, courseId }: { sources: Source[]; courseId: number })
       </div>
       {message && <p role="status" className="inline-error">{message}</p>}
     </details>
+  )
+}
+
+function CitedAnswer({ text, sources, courseId }: { text: string; sources: Source[]; courseId: number }) {
+  const [error, setError] = useState('')
+  const parts = text.split(/(\[\d+\])/g)
+  return (
+    <>
+      <p className="answer-copy">
+        {parts.map((part, index) => {
+          const match = /^\[(\d+)\]$/.exec(part)
+          if (!match) return <span key={index}>{part}</span>
+          const n = Number(match[1])
+          const source = sources[n - 1]
+          if (!source) return <span key={index}>{part}</span>
+          return (
+            <button
+              type="button"
+              key={index}
+              className="cite-mark"
+              title={`${source.filename} · ${source.location}${source.page}`}
+              disabled={!source.file_id}
+              onClick={async () => {
+                try {
+                  await openSourceFile(source, courseId)
+                } catch (e) {
+                  setError(e instanceof Error ? e.message : '打开失败')
+                }
+              }}
+            >
+              {n}
+            </button>
+          )
+        })}
+      </p>
+      {error && <p role="status" className="inline-error">{error}</p>}
+    </>
   )
 }
 
@@ -118,6 +281,8 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
   const [loading, setLoading] = useState(true)
   const [busyAction, setBusyAction] = useState<BusyAction>(null)
   const [message, setMessage] = useState('')
+  const [exportScope, setExportScope] = useState<BankFilter>('all')
+  const [exportBusy, setExportBusy] = useState<'md' | 'pdf' | null>(null)
   const root = '/courses/' + courseId
 
   const supportedFiles = useMemo(
@@ -165,34 +330,83 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [courseId])
 
-  const stateOf = (practice: Practice): 'mastered' | 'review' => {
+  const stateOf = (practice: Practice): MasteryState => {
+    // history 按时间倒序（[0] 为最近一次）。会话内新作答优先。
     const current = results[practice.id]
-    if (current) {
-      return current.correct && !current.used_hint && (current.confidence ?? 2) >= 2 ? 'mastered' : 'review'
-    }
-    const latest = practice.history?.[0]
-    const independent = !!latest && latest.correct && !latest.used_hint && (latest.confidence ?? 2) >= 2
-    return independent ? 'mastered' : 'review'
+    const latest = current ?? practice.history?.[0]
+    if (!latest) return 'untouched'
+    const independent = latest.correct && !latest.used_hint && (latest.confidence ?? 2) >= 2
+    if (independent) return 'mastered'
+    // 看提示答对 / 低信心答对 / 答错：至少已接触。
+    // 连续两次及以上作答仍未独立掌握 → 练习中；首次作答 → 已接触。
+    const attempts = (practice.history?.length ?? 0) + (current ? 1 : 0)
+    return attempts >= 2 ? 'practicing' : 'exposed'
+  }
+
+  const isWrong = (practice: Practice): boolean => {
+    // 会话内本次作答优先，否则看服务端历史错题标记。
+    const current = results[practice.id]
+    if (current) return !current.correct
+    return !!practice.ever_wrong
   }
 
   const bankStats = useMemo(() => {
     const today = todayISO()
-    let mastered = 0
+    const states: Record<MasteryState, number> = { untouched: 0, exposed: 0, practicing: 0, mastered: 0 }
     let due = 0
+    let wrong = 0
     for (const practice of practices) {
-      if (stateOf(practice) === 'mastered') mastered += 1
+      states[stateOf(practice)] += 1
       if (practice.due <= today) due += 1
+      const current = results[practice.id]
+      if (current ? !current.correct : !!practice.ever_wrong) wrong += 1
     }
-    // stateOf 依赖会话内的 results，这里显式声明依赖以保持统计同步。
+    // stateOf / isWrong 依赖会话内的 results，这里显式声明依赖以保持统计同步。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    return { total: practices.length, mastered, review: practices.length - mastered, due }
+    return { total: practices.length, ...states, review: practices.length - states.mastered, due, wrong }
   }, [practices, results])
 
   const visiblePractices = useMemo(() => {
     if (filter === 'all') return practices
-    return practices.filter((practice) => stateOf(practice) === filter)
+    if (filter === 'wrong') return practices.filter((p) => {
+      const current = results[p.id]
+      return current ? !current.correct : !!p.ever_wrong
+    })
+    if (filter === 'mastered') return practices.filter((p) => stateOf(p) === 'mastered')
+    return practices.filter((p) => stateOf(p) !== 'mastered')
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [practices, filter, results])
+
+  const exportBank = async (format: 'md' | 'pdf') => {
+    if (exportBusy) return
+    setExportBusy(format)
+    setMessage('')
+    try {
+      const data = await revisionRequest(root + '/practice/export?scope=' + exportScope) as ExportData
+      const label = EXPORT_SCOPE_LABEL[exportScope]
+      const stamp = new Date().toISOString().slice(0, 10)
+      if (data.total === 0) {
+        toast('当前范围没有可导出的题目')
+        return
+      }
+      if (format === 'md') {
+        const markdown = buildPracticeMarkdown(data, label)
+        downloadFile(`复习题库-${data.course_name}-${label}-${stamp}.md`, markdown, 'text/markdown;charset=utf-8')
+      } else {
+        const win = openPrintPage(data, label)
+        if (!win) {
+          toast('弹窗被拦截，请允许本站弹出窗口后重试')
+          return
+        }
+        win.focus()
+        toast('在打印窗口选择“另存为 PDF”即可保存')
+      }
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : '导出失败，请稍后重试')
+    } finally {
+      setExportBusy(null)
+    }
+  }
 
   const generateExam = async () => {
     if (busyAction) return
@@ -256,23 +470,40 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
     }
   }
 
-  const submitPractice = async (practice: Practice) => {
-    if (busyAction || choices[practice.id] === undefined) return
+  // 已选好答案、但尚未提交的题目（会话内 results 中没有结果）。
+  const pendingPractices = useMemo(
+    () => practices.filter((p) => choices[p.id] !== undefined && !results[p.id]),
+    [practices, choices, results],
+  )
+
+  const submitAll = async () => {
+    if (busyAction || pendingPractices.length === 0) return
+    const seconds = Math.min(86400, Math.round((Date.now() - started) / 1000))
     setBusyAction('submit')
     setMessage('')
     try {
-      const result: Result = await revisionRequest(root + '/practice/' + practice.id + '/answer', 'POST', {
-        choice: choices[practice.id],
-        confidence: confidence[practice.id] || 2,
-        used_hint: hints[practice.id] || false,
-        seconds: Math.min(86400, Math.round((Date.now() - started) / 1000)),
-        version: practice.version,
+      const items = pendingPractices.map((p) => ({
+        practice_id: p.id,
+        choice: choices[p.id],
+        confidence: confidence[p.id] || 2,
+        used_hint: hints[p.id] || false,
+        seconds,
+        version: p.version,
         request_id: crypto.randomUUID(),
-      })
-      setResults((previous) => ({ ...previous, [practice.id]: result }))
-      setResultModal({ practice, result })
+      }))
+      const res = await revisionRequest(root + '/practice/answer-batch', 'POST', { items })
+      const nextResults: Record<number, Result> = {}
+      for (const p of pendingPractices) {
+        const result = res.results?.[String(p.id)]
+        if (result) nextResults[p.id] = result
+      }
+      setResults((previous) => ({ ...previous, ...nextResults }))
       await load()
       window.dispatchEvent(new Event('learning-updated'))
+      const ok = res.succeeded ?? Object.keys(nextResults).length
+      const failed = res.failed ?? 0
+      setMessage(`已提交 ${ok} 道题的作答并安排复习${failed ? `，${failed} 道因版本已更新未提交，请刷新后重试` : ''}`)
+      toast(`已提交 ${ok} 道题`)
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '提交失败，请稍后重试')
     } finally {
@@ -424,7 +655,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                 </div>
                 <span className="tag ok">出处已验证</span>
               </div>
-              <p className="answer-copy">{answer.answer}</p>
+              <CitedAnswer text={answer.answer} sources={answer.sources} courseId={courseId} />
               <Sources sources={answer.sources} courseId={courseId} />
             </article>
           )}
@@ -433,9 +664,39 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
         <>
           <div className="exam-stat-strip">
             <div><span>题库</span><b>{bankStats.total}</b><small>道复习题</small></div>
+            <div><span>错题本</span><b>{bankStats.wrong}</b><small>答错过</small></div>
             <div><span>待复习</span><b>{bankStats.review}</b><small>未独立掌握</small></div>
             <div><span>已掌握</span><b>{bankStats.mastered}</b><small>独立且未看提示</small></div>
-            <div><span>今日到期</span><b>{bankStats.due}</b><small>建议今天完成</small></div>
+          </div>
+
+          <div className="bank-export-bar">
+            <span className="bank-export-label"><Icon name="file" /> 导出题库</span>
+            <label className="bank-export-scope">
+              范围
+              <select value={exportScope} onChange={(event) => setExportScope(event.target.value as BankFilter)}>
+                <option value="all">全部题库（{bankStats.total}）</option>
+                <option value="wrong">错题本（{bankStats.wrong}）</option>
+                <option value="review">待复习（{bankStats.review}）</option>
+                <option value="mastered">已掌握（{bankStats.mastered}）</option>
+              </select>
+            </label>
+            <button className="btn btn-sm btn-ghost" disabled={exportBusy !== null} onClick={() => void exportBank('md')}>
+              {exportBusy === 'md' ? '导出中…' : '导出 Markdown'}
+            </button>
+            <button className="btn btn-sm btn-ghost" disabled={exportBusy !== null} onClick={() => void exportBank('pdf')}>
+              {exportBusy === 'pdf' ? '导出中…' : '导出 PDF'}
+            </button>
+            <small>导出内容含答案、解析与原文出处</small>
+          </div>
+          {message && <p role="status" className="inline-error">{message}</p>}
+
+          <div className="mastery-strip">
+            {(['untouched', 'exposed', 'practicing', 'mastered'] as MasteryState[]).map((state) => (
+              <span className={`mastery-${state}`} key={state}>
+                <i />{MASTERY_LABEL[state]} {bankStats[state]}
+              </span>
+            ))}
+            <small>看提示答对不升级为已掌握，连续作答仍未独立通过会停留在练习中</small>
           </div>
 
           <div className="study-card exam-builder">
@@ -556,6 +817,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
             <div className="bank-filter" role="tablist" aria-label="筛选题库">
               {([
                 ['all', `全部 ${bankStats.total}`],
+                ['wrong', `错题本 ${bankStats.wrong}`],
                 ['review', `待复习 ${bankStats.review}`],
                 ['mastered', `已掌握 ${bankStats.mastered}`],
               ] as const).map(([key, label]) => (
@@ -589,7 +851,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
               {visiblePractices.map((practice, index) => {
                 const chosen = choices[practice.id]
                 const result = results[practice.id]
-                const mastered = stateOf(practice) === 'mastered'
+                const mastery = stateOf(practice)
                 const variantExists = practices.some((item) => item.variant_of === practice.id)
                 return (
                   <article
@@ -599,7 +861,8 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                     <div className="practice-head">
                       <span className="practice-index">
                         {practice.variant_of ? '错题变式' : `复习题 ${String(index + 1).padStart(2, '0')}`}
-                        {mastered && <i>已掌握</i>}
+                        <i className={`mastery-${mastery}`}>{MASTERY_LABEL[mastery]}</i>
+                        {isWrong(practice) && <i className="wrong-chip">错题</i>}
                       </span>
                       <span className="due-chip">下次复习 · {fmtDate(practice.due)}</span>
                     </div>
@@ -657,13 +920,9 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                     </div>
                     <Sources sources={practice.sources} courseId={courseId} />
                     {!result ? (
-                      <button
-                        className="btn btn-primary practice-submit"
-                        disabled={busyAction !== null || chosen === undefined}
-                        onClick={() => void submitPractice(practice)}
-                      >
-                        {busyAction === 'submit' ? '正在诊断并安排复习…' : '提交作答并安排复习'}
-                      </button>
+                      <div className={`practice-pending${chosen !== undefined ? ' picked' : ''}`}>
+                        {chosen !== undefined ? '已选好答案，提交后统一诊断并安排复习' : '选择答案后，在下方统一提交'}
+                      </div>
                     ) : (
                       <div className={`practice-result-summary ${result.correct ? 'ok' : 'warn'}`}>
                         <div>
@@ -690,6 +949,23 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                   </article>
                 )
               })}
+            </div>
+          )}
+
+          {practices.length > 0 && (
+            <div className="practice-submit-bar">
+              <div className="submit-bar-copy">
+                <b>已选好 {pendingPractices.length} 道题</b>
+                <small>所有题选完后一次提交，系统会逐题诊断对错并安排复习；做错的自动进入错题本</small>
+              </div>
+              <button
+                className="btn btn-primary"
+                disabled={busyAction !== null || pendingPractices.length === 0}
+                onClick={() => void submitAll()}
+              >
+                <Icon name="check" />
+                {busyAction === 'submit' ? '正在提交并安排复习…' : `提交全部作答${pendingPractices.length ? `（${pendingPractices.length}）` : ''}`}
+              </button>
             </div>
           )}
         </>

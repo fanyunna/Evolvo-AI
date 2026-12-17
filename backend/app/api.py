@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib.util
 import math
 import re
 from datetime import date, datetime, timedelta
@@ -10,7 +11,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from . import ai_engine, llm
+from . import ai_engine, assessment, llm
 from .db import get_db
 from .models import (
     AIChatMessage,
@@ -30,6 +31,8 @@ from .models import (
 )
 from .schemas import (
     AdjustIn,
+    AssessmentScoreIn,
+    AssessmentStartIn,
     ChatIn,
     ExamIn,
     ExamPatch,
@@ -975,6 +978,69 @@ def ai_status(user: User = Depends(get_current_user)):
     return llm.status()
 
 
+@router.get("/system/doctor", tags=["系统"])
+def system_doctor(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """系统自检：逐项检查运行环境，返回通过/警告/失败，不泄露密钥。"""
+    checks: list[dict] = []
+
+    def add(name: str, ok: bool, detail: str, warn: bool = False) -> None:
+        checks.append({"name": name, "status": "warn" if warn else ("ok" if ok else "fail"), "detail": detail})
+
+    try:
+        db.scalars(select(User).limit(1)).all()
+        add("数据库连接", True, "SQLite 连接与查询正常")
+    except Exception as exc:  # noqa: BLE001 - 自检需要捕获所有异常
+        add("数据库连接", False, f"查询失败：{type(exc).__name__}")
+
+    from .db import engine
+    try:
+        table_count = len(engine.dialect.get_table_names(engine.connect()))
+        add("数据表", table_count >= 10, f"检测到 {table_count} 张表")
+    except Exception as exc:  # noqa: BLE001
+        add("数据表", False, f"读取表结构失败：{type(exc).__name__}")
+
+    ai = llm.status()
+    if ai["configured"]:
+        add("AI 引擎", True, f"已配置，模型 {ai['model']}（规则引擎可降级）")
+    else:
+        add("AI 引擎", True, "未配置密钥，自动使用本地规则引擎，功能不受影响", warn=True)
+
+    for module, label in (("pypdf", "PDF 解析"), ("openpyxl", "Excel 解析"), ("xlrd", "旧版 Excel 解析")):
+        installed = importlib.util.find_spec(module) is not None
+        add(label, installed, "已安装" if installed else "未安装，对应格式的文件问答不可用", warn=not installed)
+
+    passed = sum(1 for c in checks if c["status"] == "ok")
+    failed = sum(1 for c in checks if c["status"] == "fail")
+    return {
+        "checks": checks,
+        "summary": {
+            "passed": passed,
+            "warned": sum(1 for c in checks if c["status"] == "warn"),
+            "failed": failed,
+            "healthy": failed == 0,
+        },
+    }
+
+
+@router.post("/assessment/start", tags=["基线评估"])
+def assessment_start(body: AssessmentStartIn, user: User = Depends(get_current_user)):
+    """目标澄清阶段出 3 道基线题，判断当前起点（无模型时用规则题库）。"""
+    return assessment.start_assessment(body.title, body.detail)
+
+
+@router.post("/assessment/score", tags=["基线评估"])
+def assessment_score(body: AssessmentScoreIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """按作答结果给出起点分档与建议。questions 为 start 返回的题目，answers 为所选选项索引。"""
+    try:
+        result = assessment.score_with_questions(body.questions, body.answers)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    log_event(db, user.id, "assessment",
+              f"完成基线评估，答对 {result['correct']}/{result['total']} 题")
+    db.commit()
+    return result
+
+
 def chat_message_dict(message: AIChatMessage) -> dict:
     return {
         "id": message.id,
@@ -1502,6 +1568,17 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
                     continue
                 due = t.due_date
                 if due <= week_end:
+                    days_left = (due - today).days
+                    if days_left < 0:
+                        reason = f"已逾期 {-days_left} 天，优先清理"
+                    elif days_left == 0:
+                        reason = "今天截止"
+                    elif days_left == 1:
+                        reason = "明天截止，提前启动"
+                    elif t.status == "doing":
+                        reason = "进行中，保持推进"
+                    else:
+                        reason = f"{days_left} 天后截止，排在今日窗口"
                     task_items.append({
                         "id": t.id,
                         "title": t.title,
@@ -1514,6 +1591,7 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
                         "overdue": due < today,
                         "due_today": due == today,
                         "est_hours": t.est_hours,
+                        "reason": reason,
                     })
     task_items.sort(key=lambda x: (x["due"], 0 if x["status"] == "doing" else 1))
 
@@ -1524,6 +1602,17 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
     hw_items = []
     for h in hws:
         if h.due_date <= week_end:
+            days_left = (h.due_date - today).days
+            if days_left < 0:
+                reason = f"已逾期 {-days_left} 天，优先补交"
+            elif days_left == 0:
+                reason = "今天截止"
+            elif days_left == 1:
+                reason = "明天截止"
+            elif h.priority == "high":
+                reason = f"{days_left} 天后截止，高优先级"
+            else:
+                reason = f"{days_left} 天后截止"
             hw_items.append({
                 "id": h.id,
                 "title": h.title,
@@ -1534,6 +1623,7 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
                 "status": h.status,
                 "overdue": h.due_date < today,
                 "due_today": h.due_date == today,
+                "reason": reason,
             })
     hw_items.sort(key=lambda x: (x["due"], 0 if x["priority"] == "high" else 1))
 
@@ -1547,11 +1637,40 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
     ).all()
     focus_minutes = sum(int(m.group(1)) for x in focus_today if (m := re.search(r"(\d+)\s*分钟", x.text or "")))
 
+    # 近 7 天负荷：按天统计行动条目，结合今日待办量给出降载建议。
+    week_start = today - timedelta(days=6)
+    recent_logs = db.scalars(
+        select(ProgressLog).where(
+            ProgressLog.user_id == user.id,
+            ProgressLog.created_at >= datetime.combine(week_start, datetime.min.time()),
+        )
+    ).all()
+    daily_load = {d: 0 for d in [(week_start + timedelta(days=i)).isoformat() for i in range(7)]}
+    for log in recent_logs:
+        key = log.created_at.date().isoformat()
+        if key in daily_load:
+            daily_load[key] += 1
+    today_actions = daily_load.get(today.isoformat(), 0)
+    todo_hours = sum((x.get("est_hours") or 0) for x in task_items)
+    load_level = "high" if today_actions >= 8 or todo_hours >= 8 else ("medium" if today_actions >= 4 or todo_hours >= 4 else "low")
+    load_tip = {
+        "high": "今天安排偏满，建议先做逾期与今天截止的，其余顺延",
+        "medium": "今日任务适中，按截止顺序推进即可",
+        "low": "今天比较宽松，适合做一点间隔复习或查漏补缺",
+    }[load_level]
+
     return {
         "date": today.isoformat(),
         "tasks": task_items,
         "homeworks": hw_items,
         "focus": {"count": len(focus_today), "minutes": focus_minutes},
+        "load": {
+            "daily": [{"date": d, "count": n} for d, n in daily_load.items()],
+            "today_actions": today_actions,
+            "todo_hours": todo_hours,
+            "level": load_level,
+            "tip": load_tip,
+        },
         "counts": {
             "task_overdue": sum(1 for x in task_items if x["overdue"]),
             "task_today": sum(1 for x in task_items if x["due_today"]),

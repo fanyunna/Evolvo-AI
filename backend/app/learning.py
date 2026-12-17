@@ -91,6 +91,8 @@ def remove_record(course_id: int, record_id: int,
     record = find_record(course_id, record_id, user, db)
     db.delete(record)
     db.commit()
+    from .rag import clear_cache
+    clear_cache(course_id=course_id, file_id=record_id)
     return {"ok": True}
 
 

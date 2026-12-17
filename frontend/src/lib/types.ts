@@ -1,3 +1,37 @@
+export interface AssessmentQuestion {
+  question: string
+  options: string[]
+  answer?: number
+  explanation?: string
+}
+
+export interface AssessmentStart {
+  questions: AssessmentQuestion[]
+  domain: string
+  engine: string
+  count: number
+}
+
+export interface AssessmentScore {
+  correct: number
+  total: number
+  accuracy: number
+  level: number
+  baseline: string
+  note: string
+}
+
+export interface DoctorCheck {
+  name: string
+  status: 'ok' | 'warn' | 'fail'
+  detail: string
+}
+
+export interface DoctorResult {
+  checks: DoctorCheck[]
+  summary: { passed: number; warned: number; failed: number; healthy: boolean }
+}
+
 export interface Fact {
   id: number
   key: string
@@ -353,6 +387,7 @@ export interface TodayTask {
   overdue: boolean
   due_today: boolean
   est_hours?: number
+  reason?: string
 }
 
 export interface TodayData {
@@ -360,6 +395,13 @@ export interface TodayData {
   tasks: TodayTask[]
   homeworks: TodayTask[]
   focus: { count: number; minutes: number }
+  load: {
+    daily: { date: string; count: number }[]
+    today_actions: number
+    todo_hours: number
+    level: 'low' | 'medium' | 'high'
+    tip: string
+  }
   counts: {
     task_overdue: number
     task_today: number

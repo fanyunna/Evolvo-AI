@@ -3,6 +3,10 @@ import type {
   AnalysisData,
   ChatResult,
   ChatMessage,
+  DoctorResult,
+  AssessmentQuestion,
+  AssessmentScore,
+  AssessmentStart,
   Exam,
   ExamData,
   Fact,
@@ -143,6 +147,11 @@ export const api = {
     request<AnalysisData>(`/analysis${goalId ? `?goal_id=${goalId}` : ''}`),
 
   aiStatus: () => request<AiStatus>('/ai/status'),
+  doctor: () => request<DoctorResult>('/system/doctor'),
+  assessmentStart: (title: string, detail: string) =>
+    request<AssessmentStart>('/assessment/start', { method: 'POST', body: body({ title, detail }) }),
+  assessmentScore: (questions: AssessmentQuestion[], answers: number[]) =>
+    request<AssessmentScore>('/assessment/score', { method: 'POST', body: body({ questions, answers }) }),
 
   chat: (question: string, context: Record<string, unknown>) =>
     request<ChatResult>('/ai/chat', { method: 'POST', body: body({ question, context }) }),

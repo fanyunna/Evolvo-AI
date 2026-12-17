@@ -4,7 +4,7 @@ import Icon from '../components/Icon'
 import PlanTabs from '../components/PlanTabs'
 import { fmtDate, toast } from '../components/ui'
 import { api, ApiError } from '../lib/api'
-import type { Goal } from '../lib/types'
+import type { AssessmentQuestion, Goal } from '../lib/types'
 
 const addDays = (iso: string, n: number) => {
   const d = new Date(`${iso}T00:00:00`)
@@ -57,6 +57,43 @@ export default function GoalsPage({ me, goals, activeId, setActiveId, reload, go
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [generating, setGenerating] = useState(false)
+  const [assessment, setAssessment] = useState<AssessmentQuestion[] | null>(null)
+  const [assessmentAnswers, setAssessmentAnswers] = useState<number[]>([])
+  const [assessmentBusy, setAssessmentBusy] = useState(false)
+  const [assessmentNote, setAssessmentNote] = useState('')
+
+  const startAssessment = async () => {
+    setAssessmentBusy(true)
+    setAssessmentNote('')
+    try {
+      const res = await api.assessmentStart(form.title, form.detail)
+      setAssessment(res.questions)
+      setAssessmentAnswers(res.questions.map(() => -1))
+    } catch (e) {
+      toast(e instanceof ApiError ? e.detail : '出题失败，请稍后重试')
+    } finally {
+      setAssessmentBusy(false)
+    }
+  }
+
+  const submitAssessment = async () => {
+    if (!assessment || assessmentAnswers.some((a) => a < 0)) {
+      toast('请先完成所有题目')
+      return
+    }
+    setAssessmentBusy(true)
+    try {
+      const res = await api.assessmentScore(assessment, assessmentAnswers)
+      patchForm({ baseline: res.baseline })
+      setAssessmentNote(res.note)
+      setAssessment(null)
+      toast(`基线评估完成，答对 ${res.correct}/${res.total} 题`)
+    } catch (e) {
+      toast(e instanceof ApiError ? e.detail : '评分失败，请稍后重试')
+    } finally {
+      setAssessmentBusy(false)
+    }
+  }
 
   const startNew = () => {
     setForm(makeForm(me.profile.weekly_hours))
@@ -217,9 +254,41 @@ export default function GoalsPage({ me, goals, activeId, setActiveId, reload, go
                   <span>02</span>
                   <div>
                     <h3>你现在处在哪个起点？</h3>
-                    <p>先选最接近的当前水平，避免计划从过低或过高的位置开始。</p>
+                    <p>先选最接近的当前水平，也可以做 3 题小测，用结果自动判断起点。</p>
                   </div>
                 </div>
+                <div className="baseline-quick">
+                  <button type="button" className="btn btn-sm btn-primary" onClick={startAssessment} disabled={assessmentBusy || !form.title.trim()}>
+                    <Icon name="sparkle" /> {assessmentBusy ? '出题并批改中…' : '做 3 题基线小测'}
+                  </button>
+                  <span className="muted" style={{ fontSize: 11.5 }}>不测也可以直接手选下面的起点</span>
+                </div>
+                {assessmentNote && <div className="baseline-note"><Icon name="check" /> {assessmentNote}</div>}
+                {assessment && (
+                  <div className="assessment-box">
+                    {assessment.map((q, qi) => (
+                      <div className="assessment-q" key={qi}>
+                        <div className="assessment-q-title">{qi + 1}. {q.question}</div>
+                        <div className="assessment-options">
+                          {q.options.map((option, oi) => (
+                            <label className={`assessment-option${assessmentAnswers[qi] === oi ? ' selected' : ''}`} key={oi}>
+                              <input
+                                type="radio"
+                                name={`assess-${qi}`}
+                                checked={assessmentAnswers[qi] === oi}
+                                onChange={() => setAssessmentAnswers((prev) => prev.map((v, i) => i === qi ? oi : v))}
+                              />
+                              <span>{String.fromCharCode(65 + oi)}. {option}</span>
+                            </label>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                    <button type="button" className="btn btn-sm btn-primary" onClick={submitAssessment} disabled={assessmentBusy}>
+                      提交小测并填入起点
+                    </button>
+                  </div>
+                )}
                 <div className="baseline-grid" role="radiogroup" aria-label="当前基础">
                   {BASELINES.map((item) => (
                     <label className={`baseline-option${form.baseline === item.value ? ' selected' : ''}`} key={item.label}>
