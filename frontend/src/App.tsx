@@ -1,9 +1,9 @@
 import { AdminPanel } from './pages/RevisionPanels'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import Icon from './components/Icon'
-import { Loading, ToastHost } from './components/ui'
+import { Loading, ToastHost, toast } from './components/ui'
 import { api, getToken, setToken } from './lib/api'
-import type { AnalysisData, Goal, Me } from './lib/types'
+import type { AiStatus, AnalysisData, ChatMessage, Goal, Me } from './lib/types'
 import Login from './pages/Login'
 import TodayPage from './pages/Today'
 import Home from './pages/Home'
@@ -35,28 +35,39 @@ export interface PageProps {
 
 const ROUTES: Route[] = ['admin','courses', 'today', 'home', 'profile', 'goals', 'roadmap', 'board', 'focus', 'homeworks', 'exams', 'weekly', 'vocab', 'review', 'apps', 'analysis', 'settings']
 
-const NAV: ({ group: string } | { route: Route; emoji: string; label: string })[] = [
-  { route: 'today', emoji: '☀️', label: '今日聚焦' },
-  { route: 'courses', emoji: '📚', label: '我的课程' },
-  { group: '成长主线' },
-  { route: 'home', emoji: '🏡', label: '首页总览' },
-  { route: 'profile', emoji: '🧠', label: 'AI 认知中心' },
-  { route: 'goals', emoji: '🎯', label: '我的目标' },
-  { route: 'roadmap', emoji: '🗺️', label: '成长计划' },
-  { group: '执行与反馈' },
+type NavLink = { route: Route; icon: string; label: string }
+type NavGroup = { group: string; tone?: 'plan' | 'course' | 'system' }
+type NavEntry = NavGroup | NavLink
 
-  { route: 'focus', emoji: '🍅', label: '专注番茄钟' },
-  { route: 'homeworks', emoji: '📚', label: '作业分类' },
-  { route: 'exams', emoji: '🏆', label: '考试与成绩' },
-  { route: 'analysis', emoji: '📊', label: '成长分析' },
-  { route: 'weekly', emoji: '📰', label: '学习周报' },
-  { group: '效率工具' },
-  { route: 'vocab', emoji: '📖', label: '单词学习' },
-
-  { route: 'apps', emoji: '🔗', label: '应用导航' },
-  { group: '其他' },
-  { route: 'settings', emoji: '⚙️', label: '设置' },
+const NAV_CORE: NavEntry[] = [
+  { group: '主页', tone: 'system' },
+  { route: 'home', icon: 'home', label: '首页' },
+  { group: '核心 · 动态学习计划', tone: 'plan' },
+  { route: 'goals', icon: 'target', label: '学习计划' },
+  { route: 'board', icon: 'board', label: '任务工作台' },
+  { route: 'today', icon: 'sun', label: '今日执行' },
+  { route: 'analysis', icon: 'chart', label: '成长复盘' },
+  { group: '核心 · 课程知识库', tone: 'course' },
+  { route: 'courses', icon: 'book', label: '我的课程' },
+  { route: 'profile', icon: 'brain', label: '资料与画像' },
+  { group: '系统', tone: 'system' },
+  { route: 'settings', icon: 'settings', label: '设置' },
 ]
+
+const NAV_MORE: NavLink[] = [
+  { route: 'focus', icon: 'clock', label: '专注番茄钟' },
+  { route: 'homeworks', icon: 'file', label: '作业分类' },
+  { route: 'exams', icon: 'award', label: '考试与成绩' },
+  { route: 'weekly', icon: 'news', label: '学习周报' },
+  { route: 'vocab', icon: 'layers', label: '英语学习' },
+  { route: 'apps', icon: 'link', label: '应用导航' },
+]
+
+// roadmap 是「学习计划」内部标签页，不单独占侧栏入口，但也不应自动展开“更多工具”。
+const CORE_ROUTES = new Set<Route>([
+  ...NAV_CORE.flatMap((item) => ('route' in item ? [item.route] : [])),
+  'roadmap',
+])
 
 const TIPS: Record<Route, string> = { admin: '按角色管理账号。', courses: '每门课的资料、进度和问题分别保存。',
   today: '这里汇总了所有到期和逾期的事项。先清掉红色的逾期项，再按今天截止的顺序做。',
@@ -97,7 +108,7 @@ const QUESTIONS: Record<Route, string[]> = { admin: [], courses: ['如何整理�
 
 function routeFromHash(): Route {
   const h = window.location.hash.replace(/^#\/?/, '').split('?')[0]
-  return (ROUTES as string[]).includes(h) ? (h as Route) : 'today'
+  return (ROUTES as string[]).includes(h) ? (h as Route) : 'home'
 }
 
 export default function App() {
@@ -107,6 +118,9 @@ export default function App() {
   const [goals, setGoals] = useState<Goal[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
   const [analysis, setAnalysis] = useState<AnalysisData | null>(null)
+  const [ai, setAi] = useState<AiStatus | null>(null)
+  const [moreOpen, setMoreOpen] = useState(() => !CORE_ROUTES.has(routeFromHash()))
+  const [mobileAiOpen, setMobileAiOpen] = useState(false)
 
   const go = useCallback((r: Route) => {
     window.location.hash = `#/${r}`
@@ -118,6 +132,11 @@ export default function App() {
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
+
+  useEffect(() => {
+    if (!CORE_ROUTES.has(route)) setMoreOpen(true)
+    setMobileAiOpen(false)
+  }, [route])
 
   const reload = useCallback(async () => {
     const [profile, list] = await Promise.all([api.me(), api.goals()])
@@ -153,6 +172,11 @@ export default function App() {
       .catch(() => setAnalysis(null))
   }, [activeId, goals, route])
 
+  useEffect(() => {
+    if (!me) return
+    api.aiStatus().then(setAi).catch(() => setAi(null))
+  }, [me])
+
   const activeGoal = useMemo(() => goals.find((g) => g.id === activeId) ?? null, [goals, activeId])
 
   if (!booted) return <Loading text="正在加载工作台…" />
@@ -163,7 +187,7 @@ export default function App() {
         <Login
           onDone={async () => {
             await reload()
-            go('today')
+            go('home')
           }}
         />
         <ToastHost />
@@ -177,14 +201,14 @@ export default function App() {
     home: <Home {...props} />,
     profile: <ProfilePage {...props} />,
     goals: <GoalsPage {...props} />,
-    roadmap: <><RoadmapPage {...props} /><BoardPage {...props} /></>,
-    board: <><RoadmapPage {...props} /><BoardPage {...props} /></>,
+    roadmap: <RoadmapPage {...props} />,
+    board: <BoardPage {...props} />,
     focus: <FocusPage {...props} />,
     homeworks: <HomeworksPage {...props} />,
     exams: <ExamsPage {...props} />,
     weekly: <WeeklyPage {...props} />,
-    vocab: <><ReviewPage {...props} /><VocabPage {...props} /></>,
-    review: <><ReviewPage {...props} /><VocabPage {...props} /></>,
+    vocab: <VocabPage {...props} />,
+    review: <ReviewPage {...props} />,
     apps: <AppsPage {...props} />,
     analysis: <AnalysisPage {...props} />,
     settings: <SettingsPage {...props} />,
@@ -196,40 +220,80 @@ export default function App() {
     <>
       <div className="app">
         <aside className="sidebar">
-          <div className="brand">
+          <button
+            type="button"
+            className="brand brand-link"
+            onClick={() => go('home')}
+            title="回到知伴首页"
+            aria-label="回到知伴首页"
+          >
             <div className="brand-mark">知</div>
             <div className="brand-text">
               <strong>知伴</strong>
-              <span>全科目学习助手</span>
+              <span>Evolve AI · 全科目学伴</span>
             </div>
-          </div>
+          </button>
 
           <nav className="nav">
-            {[...NAV, ...(me.role === 'admin' ? [{ route: 'admin' as Route, emoji: '⚙', label: '管理员控制台' }] : [])].map((n, i) =>
+            {NAV_CORE.map((n, i) =>
               'group' in n ? (
-                <div className="nav-label" key={`g${i}`}>
+                <div className={`nav-label${n.tone ? ' ' + n.tone : ''}`} key={`g${i}`}>
                   {n.group}
                 </div>
               ) : (
                 <button
                   key={n.route}
-                  className={`nav-item${route === n.route ? ' active' : ''}`}
+                  className={`nav-item${route === n.route || (n.route === 'goals' && route === 'roadmap') ? ' active' : ''}`}
                   onClick={() => go(n.route)}
                 >
-
+                  <span className="nav-emoji" aria-hidden="true"><Icon name={n.icon} /></span>
                   <span>{n.label}</span>
                   {n.route === 'board' && pending > 0 && <span className="badge">{pending}</span>}
                 </button>
               ),
             )}
+            <button
+              className={`nav-more-toggle${moreOpen ? ' open' : ''}`}
+              onClick={() => setMoreOpen((value) => !value)}
+              aria-expanded={moreOpen}
+            >
+              <span className="nav-emoji" aria-hidden="true"><Icon name="more" /></span>
+              <span>拓展工具</span>
+              <span className="nav-more-count">{NAV_MORE.length}</span>
+              <span className="nav-caret" aria-hidden="true">⌄</span>
+            </button>
+            {moreOpen && (
+              <div className="nav-more-list">
+                {NAV_MORE.map((n) => (
+                  <button
+                    key={n.route}
+                    className={`nav-item${route === n.route || (n.route === 'vocab' && route === 'review') ? ' active' : ''}`}
+                    onClick={() => go(n.route)}
+                  >
+                    <span className="nav-emoji" aria-hidden="true"><Icon name={n.icon} /></span>
+                    <span>{n.label}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+            {me.role === 'admin' && (
+              <button className={`nav-item${route === 'admin' ? ' active' : ''}`} onClick={() => go('admin')}>
+                <span className="nav-emoji" aria-hidden="true"><Icon name="shield" /></span>
+                <span>管理员控制台</span>
+              </button>
+            )}
           </nav>
 
           <div className="sidebar-foot">
-            <div className="demo-badge">
+            <div className={`demo-badge${ai?.configured ? ' live' : ''}`}>
               <span className="dot" />
               <div>
-                <b>{analysis?.engine === 'deepseek' ? '实时模式' : '演示模式'}</b>
-                <small>{analysis?.engine === 'deepseek' ? 'AI 由 DeepSeek 大模型驱动' : 'AI 是规则引擎，不是大模型'}</small>
+                <b>{ai?.configured ? 'DeepSeek 实时模式' : ai ? '本地规则模式' : '正在检查 AI 引擎'}</b>
+                <small>
+                  {ai?.configured
+                    ? `${ai.model || 'DeepSeek'} 驱动 · 失败自动降级`
+                    : '未配置 Key 时，成长主线可离线使用'}
+                </small>
               </div>
             </div>
             <button className="user-chip" onClick={() => go('settings')}>
@@ -247,7 +311,34 @@ export default function App() {
 
         <main className="main">{pages[route]}</main>
 
-        <Rail route={route} me={me} analysis={analysis} activeGoal={activeGoal} go={go} />
+        {mobileAiOpen && (
+          <button
+            type="button"
+            className="copilot-backdrop"
+            aria-label="关闭 AI 学伴"
+            onClick={() => setMobileAiOpen(false)}
+          />
+        )}
+        <Rail
+          route={route}
+          me={me}
+          analysis={analysis}
+          activeGoal={activeGoal}
+          go={go}
+          mobileOpen={mobileAiOpen}
+          onClose={() => setMobileAiOpen(false)}
+        />
+        {!mobileAiOpen && (
+          <button
+            type="button"
+            className="mobile-ai-fab"
+            onClick={() => setMobileAiOpen(true)}
+            aria-label="打开 AI 学伴"
+          >
+            <span className="mobile-ai-fab-mark">AI</span>
+            <span>AI 学伴</span>
+          </button>
+        )}
       </div>
       <ToastHost />
     </>
@@ -261,20 +352,48 @@ function Rail({
   analysis,
   activeGoal,
   go,
+  mobileOpen,
+  onClose,
 }: {
   route: Route
   me: Me
   analysis: AnalysisData | null
   activeGoal: Goal | null
   go: (r: Route) => void
+  mobileOpen: boolean
+  onClose: () => void
 }) {
-  const [chat, setChat] = useState<{ me: boolean; text: string }[]>([])
+  const [chat, setChat] = useState<ChatMessage[]>([])
+  const [historyLoading, setHistoryLoading] = useState(true)
+  const [clearing, setClearing] = useState(false)
   const [input, setInput] = useState('')
   const [typing, setTyping] = useState(false)
+  const bodyRef = useRef<HTMLDivElement>(null)
+
+  const loadHistory = useCallback(async () => {
+    try {
+      setChat(await api.chatMessages(60))
+    } catch {
+      // 历史加载失败不阻断新对话
+    } finally {
+      setHistoryLoading(false)
+    }
+  }, [])
 
   useEffect(() => {
-    setChat([])
-  }, [route])
+    void loadHistory()
+    const refresh = () => void loadHistory()
+    window.addEventListener('ai-chat-updated', refresh)
+    return () => window.removeEventListener('ai-chat-updated', refresh)
+  }, [loadHistory])
+
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el) return
+    requestAnimationFrame(() => {
+      el.scrollTo({ top: el.scrollHeight, behavior: typing || chat.length ? 'smooth' : 'auto' })
+    })
+  }, [chat.length, typing, historyLoading, mobileOpen])
 
   const answer = (q: string) => {
     const t = q.replace(/\s/g, '')
@@ -308,18 +427,18 @@ function Rail({
       return '分阶段是把长目标切成能验收的短周期。每阶段必须交一份可检查的成果，才允许进下一阶段。'
     }
     if (/砍|太多|没时间/.test(t)) {
-      return '去成长路线点「AI 重新规划」，它会列出顺延、压缩、拆细几类动作，你勾哪条它才做哪条。'
+      return '去「学习计划 → 路线与调整」打开计划调整中心，先勾选动作并查看前后差异，再确认应用。'
     }
     if (/数据|大模型|换|保存/.test(t)) {
-      return '数据在服务端 SQLite，换浏览器登录还在。换大模型只改 backend/app/ai_engine.py 里四个函数，接口层不动。'
+      return '数据在服务端 SQLite，换浏览器登录还在。在 backend/.env 配置 DEEPSEEK_API_KEY 即可启用 DeepSeek，规则引擎负责失败降级。'
     }
     return '这个我记下了。规则引擎目前只能答和目标、任务、成果相关的问题，接上大模型后才能自由聊。'
   }
 
   const send = async (text: string) => {
     const q = text.trim()
-    if (!q) return
-    setChat((prev) => [...prev, { me: true, text: q }])
+    if (!q || typing) return
+    setChat((prev) => [...prev, { id: -Date.now(), role: 'user', content: q, engine: 'user' }])
     setInput('')
     setTyping(true)
     try {
@@ -334,14 +453,41 @@ function Rail({
       }
       const res = await api.chat(q, context)
       const reply = res.answer || answer(q)
-      setChat((prev) => [...prev, { me: false, text: reply }])
+      setChat((prev) => [
+        ...prev,
+        {
+          id: res.message_id ?? -(Date.now() + 1),
+          role: 'assistant',
+          content: reply,
+          engine: res.engine,
+          created_at: res.created_at,
+        },
+      ])
     } catch {
       // 后端不可用时用本地规则引擎回答，保证助手永远有回应
       setTimeout(() => {
-        setChat((prev) => [...prev, { me: false, text: answer(q) }])
+        setChat((prev) => [
+          ...prev,
+          { id: -(Date.now() + 1), role: 'assistant', content: answer(q), engine: 'rule-based' },
+        ])
       }, 260)
     } finally {
       setTyping(false)
+    }
+  }
+
+  const clearHistory = async () => {
+    if (!chat.length || clearing) return
+    if (!window.confirm('清空当前账号的 AI 对话历史？清空后 AI 将不再记得之前的对话。')) return
+    setClearing(true)
+    try {
+      await api.clearChatMessages()
+      setChat([])
+      toast('AI 对话历史已清空')
+    } catch {
+      toast('清空失败，请稍后重试')
+    } finally {
+      setClearing(false)
     }
   }
 
@@ -352,19 +498,22 @@ function Rail({
   const badges = analysis?.badges ?? []
 
   return (
-    <aside className="copilot">
+    <aside className={`copilot${mobileOpen ? ' mobile-open' : ''}`}>
       <div className="profile-head">
         <div className="av">{me.name.slice(0, 1)}</div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div className="nm">{me.name}</div>
-          <div className="rl">正在成长的开发者</div>
+          <div className="rl">你的 AI 学伴</div>
         </div>
         <button className="icon-btn" onClick={() => go('settings')}>
           <Icon name="settings" />
         </button>
+        <button className="icon-btn copilot-close" onClick={onClose} aria-label="关闭 AI 学伴">
+          <Icon name="close" />
+        </button>
       </div>
 
-      <div className="copilot-body">
+      <div className="copilot-body" ref={bodyRef}>
         <div className="rail-block" style={{ paddingTop: 0 }}>
           <div className="rail-title">我的目标</div>
           {activeGoal ? (
@@ -378,7 +527,7 @@ function Rail({
             </>
           ) : (
             <div className="muted" style={{ fontSize: 12 }}>
-              还没有目标，去「我的目标」创建一个。
+              还没有目标，去「学习计划」先完成目标澄清。
             </div>
           )}
         </div>
@@ -392,7 +541,7 @@ function Rail({
                   <div className="k">连续行动</div>
                   <div className="streak-num">
                     <b>{analysis.streak}</b>
-                    <span className="emo">🔥</span>
+                    <span className="streak-unit">天</span>
                   </div>
                 </div>
                 <div className="reward">
@@ -415,7 +564,7 @@ function Rail({
               <div className="badges">
                 {badges.map((b) => (
                   <div className={`badge-chip${b.got ? ' got' : ''}`} key={b.key} title={b.name}>
-                    <span className="emo">{b.emoji}</span>
+                    <span className="badge-glyph" aria-hidden="true">{b.name.slice(0, 1)}</span>
                     <span className="nm">{b.name}</span>
                   </div>
                 ))}
@@ -447,25 +596,62 @@ function Rail({
         )}
 
         <div className="rail-block" style={{ paddingTop: 0 }}>
-          <div className="rail-title">AI 提醒</div>
-          <div className="msg">
+          <div className="copilot-chat-head">
+            <div>
+              <div className="rail-title" style={{ margin: 0 }}>AI 对话</div>
+              <small className="copilot-mode-hint">
+                {analysis?.engine === 'deepseek'
+                  ? 'DeepSeek · 会记住最近 12 条对话'
+                  : '本地规则模式 · 配置 Key 后切换大模型'}
+              </small>
+            </div>
+            <button
+              type="button"
+              className="copilot-clear"
+              disabled={!chat.length || clearing}
+              onClick={() => void clearHistory()}
+            >
+              {clearing ? '清空中…' : '清空历史'}
+            </button>
+          </div>
+          <div className="msg copilot-insight">
             <div className="av">AI</div>
             <div className="bubble">{analysis?.insight || TIPS[route]}</div>
           </div>
-          {chat.map((m, i) => (
-            <div className={`msg${m.me ? ' me' : ''}`} key={i} style={{ marginTop: 10 }}>
-              <div className="av">{m.me ? '我' : 'AI'}</div>
-              <div className="bubble">{m.text}</div>
+          {historyLoading && (
+            <div className="copilot-history-loading">
+              <span className="thinking-dots"><i /><i /><i /></span>
+              <span>正在载入对话历史…</span>
+            </div>
+          )}
+          {!historyLoading && chat.length === 0 && (
+            <div className="copilot-welcome">
+              对话会随账号保存。切换页面或刷新后仍会保留，AI 会结合最近的问题继续回答。
+            </div>
+          )}
+          {chat.map((message) => (
+            <div className={`msg${message.role === 'user' ? ' me' : ''}`} key={message.id}>
+              <div className="av">{message.role === 'user' ? '我' : 'AI'}</div>
+              <div className="bubble">
+                {message.content}
+                {message.role === 'assistant' && message.engine && (
+                  <span className="msg-engine">
+                    {message.engine === 'deepseek' ? 'DeepSeek' : message.engine === 'rule-based' ? '规则' : message.engine}
+                  </span>
+                )}
+              </div>
             </div>
           ))}
           {typing && (
-            <div className="msg" style={{ marginTop: 10 }}>
+            <div className="msg">
               <div className="av">AI</div>
               <div className="bubble">
-                <span className="muted">正在思考…</span>
+                <span className="muted thinking-inline">正在思考</span>
+                <span className="thinking-dots"><i /><i /><i /></span>
               </div>
             </div>
           )}
+          <div className="copilot-end" aria-hidden="true" />
         </div>
       </div>
 

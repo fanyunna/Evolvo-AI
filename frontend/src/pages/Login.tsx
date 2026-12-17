@@ -1,24 +1,27 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { api, ApiError, setToken } from '../lib/api'
 
-const FEATS = [
+const SLIDES = [
   {
-    emo: '🧠',
-    bg: 'var(--violet-soft)',
-    t: '先了解你，再给建议',
-    s: '对话 + 资料上传采集画像，每条都标来源，AI 猜的你不确认就不算数。',
+    tag: '01 / 资料',
+    mark: '资料',
+    title: '先读你的课程资料，再回答',
+    desc: 'PDF、DOCX、PPTX、TXT 统一解析。每个回答都能翻开原文片段核对。',
+    preview: ['按问题检索资料片段', '生成回答并校验引用编号'],
   },
   {
-    emo: '🗺️',
-    bg: 'var(--blue-soft)',
-    t: '把大目标拆成能验收的小任务',
-    s: '四个阶段、每项任务都写清完成标准，不是一个空泛的待办清单。',
+    tag: '02 / 练习',
+    mark: '练习',
+    title: '把“看懂了”变成“真的会做”',
+    desc: '围绕资料生成诊断题，再独立核对原文依据。答错自动排进次日复习。',
+    preview: ['出题 → 原文审核 → 作答诊断', '独立答对后逐级延长复习间隔'],
   },
   {
-    emo: '🏆',
-    bg: 'var(--mint-soft)',
-    t: '按成果给反馈，按进度微调',
-    s: '提交成果逐条比对标准；计划可以重排，但已完成的进度不会消失。',
+    tag: '03 / 反馈',
+    mark: '反馈',
+    title: '学习证据汇成看得见的进步',
+    desc: '学习记录进入今日安排，错题与练习回流成长分析，每周自动形成复盘。',
+    preview: ['记录 → 今日任务 → 周期复盘', '规则兜底，DeepSeek 负责语义增强'],
   },
 ]
 
@@ -29,6 +32,12 @@ export default function Login({ onDone }: { onDone: () => void | Promise<void> }
   const [name, setName] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [slide, setSlide] = useState(0)
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setSlide((value) => (value + 1) % SLIDES.length), 5200)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const submit = async () => {
     if (busy) return
@@ -79,59 +88,66 @@ export default function Login({ onDone }: { onDone: () => void | Promise<void> }
         <div className="auth-side">
           <div style={{ display: 'flex', alignItems: 'center', gap: 11 }}>
             <div className="brand-mark" style={{ width: 44, height: 44, fontSize: 20, borderRadius: 14 }}>
-              E
+              知
             </div>
             <div className="brand-text">
               <strong style={{ fontSize: 16 }}>知伴</strong>
-              <span>全科目 AI 学伴</span>
+              <span>Evolve AI · 全科目学伴</span>
             </div>
           </div>
 
           <div>
             <h1 style={{ fontSize: 25, lineHeight: 1.35, letterSpacing: '-.035em' }}>
-              别再做没反馈的
+              把课程资料，
               <br />
-              努力 🎈
+              变成真正学会的闭环。
             </h1>
             <p className="lead" style={{ marginTop: 10 }}>
-              你说一个目标，它帮你算可行性、拆阶段、盯进度、评成果——每一步都留下可检查的记录。
+              先把资料读明白，再把练习和复习排明白。每一步都有依据，也能看见进步。
             </p>
           </div>
 
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-            {FEATS.map((f) => (
-              <div className="feat" key={f.t}>
-                <div className="ic" style={{ background: f.bg }}>
-                  {f.emo}
+          <div className="auth-carousel" aria-roledescription="carousel" aria-label="核心学习闭环">
+            {SLIDES.map((item, index) => (
+              <article className={`auth-slide${index === slide ? ' active' : ''}`} key={item.tag} aria-hidden={index !== slide}>
+                <div className="auth-slide-top">
+                  <span className="auth-slide-tag">{item.tag}</span>
+                  <span className="auth-slide-mark" aria-hidden="true">{item.mark}</span>
                 </div>
-                <div>
-                  <div className="ft-t">{f.t}</div>
-                  <div className="ft-s">{f.s}</div>
+                <h3>{item.title}</h3>
+                <p>{item.desc}</p>
+                <div className="auth-slide-preview">
+                  {item.preview.map((line, lineIndex) => (
+                    <div key={line}>
+                      <span>{lineIndex + 1}</span>
+                      <b>{line}</b>
+                    </div>
+                  ))}
                 </div>
-              </div>
+              </article>
             ))}
+            <div className="auth-carousel-foot">
+              <div className="auth-carousel-dots">
+                {SLIDES.map((item, index) => (
+                  <button
+                    key={item.tag}
+                    className={index === slide ? 'active' : ''}
+                    aria-label={`查看第 ${index + 1} 个亮点`}
+                    onClick={() => setSlide(index)}
+                  />
+                ))}
+              </div>
+              <button className="auth-carousel-next" onClick={() => setSlide((slide + 1) % SLIDES.length)}>
+                下一个 <span aria-hidden="true">→</span>
+              </button>
+            </div>
           </div>
 
-          <div
-            style={{
-              marginTop: 'auto',
-              display: 'inline-flex',
-              alignSelf: 'flex-start',
-              gap: 7,
-              alignItems: 'center',
-              fontSize: 11,
-              color: '#9A6410',
-              background: 'var(--amber-soft)',
-              padding: '7px 13px',
-              borderRadius: 999,
-            }}
-          >
-            ✨ 课程项目演示版 · AI 由规则引擎模拟
-          </div>
+          <div className="auth-engine-note"><i />本地规则兜底 · DeepSeek 可选</div>
         </div>
 
         <div className="auth-form">
-          <h2 style={{ fontSize: 20, letterSpacing: '-.03em' }}>{mode === 'login' ? '欢迎回来 👋' : '创建账号 🚀'}</h2>
+          <h2 style={{ fontSize: 22, letterSpacing: '-.03em' }}>{mode === 'login' ? '欢迎回来' : '创建账号'}</h2>
           <p className="muted" style={{ margin: '6px 0 20px', fontSize: 12.5 }}>
             {mode === 'login' ? '登录后继续你的成长路线' : '三十秒填完，马上拿到第一版规划'}
           </p>
@@ -200,7 +216,7 @@ export default function Login({ onDone }: { onDone: () => void | Promise<void> }
             onClick={quickDemo}
             disabled={busy}
           >
-            🎮 用演示账号进入（小林）
+            使用演示账号（小林）
           </button>
 
           <p className="auth-hint">

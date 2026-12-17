@@ -41,11 +41,17 @@ class GoalIn(BaseModel):
     title: str = Field(min_length=4, max_length=200)
     detail: str = ""
     deadline: date
+    baseline: str = Field(default="", max_length=300)
+    motivation: str = Field(default="", max_length=300)
+    success_criteria: str = Field(default="", max_length=500)
+    constraints: str = Field(default="", max_length=500)
+    weekly_hours: int | None = Field(default=None, ge=1, le=60)
 
 
 class TaskPatch(BaseModel):
     status: str | None = None
     category: str | None = Field(default=None, max_length=40)
+    locked: bool | None = None
 
 
 class SubmitIn(BaseModel):
@@ -55,6 +61,7 @@ class SubmitIn(BaseModel):
 
 class AdjustIn(BaseModel):
     keys: list[str]
+    expected_version: int | None = None
 
 
 class ChatIn(BaseModel):
@@ -124,3 +131,13 @@ class ReviewRecordIn(BaseModel):
     known: int = Field(ge=0, le=500)
     fuzzy: int = Field(ge=0, le=500)
     forgot: int = Field(ge=0, le=500)
+
+
+class AssessmentStartIn(BaseModel):
+    title: str = Field(min_length=2, max_length=200)
+    detail: str = Field(default="", max_length=1000)
+
+
+class AssessmentScoreIn(BaseModel):
+    questions: list[dict] = Field(min_length=1, max_length=10)
+    answers: list[int] = Field(min_length=1, max_length=10)

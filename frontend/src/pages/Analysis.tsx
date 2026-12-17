@@ -77,7 +77,7 @@ export default function AnalysisPage({ goals, activeId, go }: PageProps) {
     <div className="wrap" style={{ maxWidth: 940 }}>
       <div className="page-head">
         <div>
-          <h1>成长分析 📊</h1>
+          <h1>成长分析</h1>
           <div className="sub">基于你的任务、成果与评价自动汇总</div>
         </div>
         <button className="btn btn-ghost" onClick={buildReport}>
@@ -143,7 +143,7 @@ export default function AnalysisPage({ goals, activeId, go }: PageProps) {
                 gap: 14,
               }}
             >
-              <span style={{ fontSize: 28 }}>🔥</span>
+              <span className="streak-mark" aria-hidden="true">DAY</span>
               <div>
                 <div className="streak-num">
                   <b style={{ color: '#9A6410' }}>{data.streak}</b>
@@ -176,7 +176,7 @@ export default function AnalysisPage({ goals, activeId, go }: PageProps) {
             <div className="ach-grid">
               {badges.map((b) => (
                 <div className={`ach-badge${b.got ? ' got' : ''}`} key={b.key} title={b.condition || b.name}>
-                  <span className="ach-emo">{b.emoji}</span>
+                  <span className="ach-glyph" aria-hidden="true">{b.name.slice(0, 1)}</span>
                   <b>{b.name}</b>
                   <small>{b.got ? '已解锁' : (b.condition || '未解锁')}</small>
                 </div>

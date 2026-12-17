@@ -7,7 +7,7 @@
 申请地址：https://platform.deepseek.com （注册后创建 API Key，支持微信/手机号登录）
 
 可选配置：
-  DEEPSEEK_MODEL     模型 ID，默认 deepseek-v4-flash
+  DEEPSEEK_MODEL     模型 ID，默认 deepseek-flash
                      其它可选：deepseek-v4-pro；旧的 deepseek-chat / deepseek-reasoner
                      官方已标注 2026-07 弃用，仅在你账号仍可用时填写。
   DEEPSEEK_BASE_URL  接口地址，默认 https://api.deepseek.com
@@ -52,7 +52,7 @@ def _load_dotenv() -> None:
 _load_dotenv()
 
 API_KEY = os.getenv("DEEPSEEK_API_KEY", "").strip()
-MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash").strip()
+MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-flash").strip()
 BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com").rstrip("/")
 TIMEOUT = float(os.getenv("DEEPSEEK_TIMEOUT", "12"))
 

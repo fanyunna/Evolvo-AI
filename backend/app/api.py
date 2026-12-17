@@ -1,18 +1,20 @@
 from __future__ import annotations
 
+import importlib.util
 import math
 import re
 from datetime import date, datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
-from . import ai_engine, llm
+from . import ai_engine, assessment, llm
 from .db import get_db
 from .models import (
+    AIChatMessage,
     Evaluation,
     Exam,
     Goal,
@@ -29,6 +31,8 @@ from .models import (
 )
 from .schemas import (
     AdjustIn,
+    AssessmentScoreIn,
+    AssessmentStartIn,
     ChatIn,
     ExamIn,
     ExamPatch,
@@ -49,6 +53,12 @@ from .schemas import (
     TaskPatch,
 )
 from .security import create_token, decode_token, hash_password, verify_password
+from .plan_adjust import (
+    apply_snapshot_to_plan,
+    build_preview,
+    compute_proposed,
+    snapshot_plan,
+)
 
 router = APIRouter(prefix="/api")
 bearer = HTTPBearer(auto_error=False)
@@ -113,6 +123,7 @@ def goal_dict(g: Goal) -> dict:
         "status": g.status,
         "feasibility": g.feasibility,
         "analysis": g.analysis or {},
+        "clarification": (g.analysis or {}).get("clarification") or {},
     }
 
 
@@ -140,6 +151,7 @@ def task_dict(t: Task) -> dict:
         "due": _d(t.due_date),
         "status": t.status,
         "category": t.category or "未分类",
+        "locked": bool(getattr(t, "locked", False)),
         "submission": None if not sub else {
             "content": sub.content,
             "file_name": sub.file_name,
@@ -197,6 +209,110 @@ def log_event(db: Session, user_id: int, kind: str, text: str) -> None:
     db.add(ProgressLog(user_id=user_id, type=kind, text=text[:300]))
 
 
+def confirmed_facts(db: Session, user_id: int) -> list[ProfileFact]:
+    """只读取用户已经确认的画像事实，避免 AI 推断或未核对内容影响计划。"""
+    return list(db.scalars(select(ProfileFact).where(
+        ProfileFact.user_id == user_id,
+        ProfileFact.confirmed.is_(True),
+    ).order_by(ProfileFact.id)).all())
+
+
+def confirmed_fact_lines(db: Session, user_id: int) -> list[str]:
+    return [f"{fact.key}：{fact.value}"[:300] for fact in confirmed_facts(db, user_id)][:12]
+
+
+def compute_points(
+    user_id: int,
+    db: Session,
+    *,
+    goal_id: int | None = None,
+    start: datetime | None = None,
+) -> dict:
+    """统一积分口径：成长分析展示累计值，周报展示同一规则在时间窗口内的增量。"""
+    from .word_study import review_points
+
+    if start is None:
+        task_count_query = (
+            select(func.count(Task.id))
+            .join(Milestone, Task.milestone_id == Milestone.id)
+            .join(Plan, Milestone.plan_id == Plan.id)
+            .join(Goal, Plan.goal_id == Goal.id)
+            .where(Goal.user_id == user_id, Task.status == "done")
+        )
+        eval_count_query = (
+            select(func.count(Evaluation.id))
+            .join(Submission, Evaluation.submission_id == Submission.id)
+            .join(Task, Submission.task_id == Task.id)
+            .join(Milestone, Task.milestone_id == Milestone.id)
+            .join(Plan, Milestone.plan_id == Plan.id)
+            .join(Goal, Plan.goal_id == Goal.id)
+            .where(Goal.user_id == user_id)
+        )
+        if goal_id is not None:
+            task_count_query = task_count_query.where(Goal.id == goal_id)
+            eval_count_query = eval_count_query.where(Goal.id == goal_id)
+            goal_rows = [db.get(Goal, goal_id)]
+        else:
+            goal_rows = list(db.scalars(select(Goal).where(Goal.user_id == user_id)).all())
+
+        tasks_done = int(db.scalar(task_count_query) or 0)
+        evaluations = int(db.scalar(eval_count_query) or 0)
+        stages_cleared = 0
+        for goal in goal_rows:
+            if goal is None:
+                continue
+            plan = current_plan(db, goal.id)
+            if plan:
+                stages_cleared += sum(
+                    1 for milestone in plan.milestones
+                    if milestone.tasks and all(task.status == "done" for task in milestone.tasks)
+                )
+        focus_count = int(db.scalar(select(func.count(ProgressLog.id)).where(
+            ProgressLog.user_id == user_id, ProgressLog.type == "focus",
+        )) or 0)
+        homework_done = int(db.scalar(select(func.count(Homework.id)).where(
+            Homework.user_id == user_id, Homework.status == "done",
+        )) or 0)
+        exams_passed = int(db.scalar(select(func.count(Exam.id)).where(
+            Exam.user_id == user_id,
+            Exam.actual_score.is_not(None),
+            Exam.actual_score >= Exam.target_score,
+        )) or 0)
+        word_points = review_points(user_id, db)
+    else:
+        logs = list(db.scalars(select(ProgressLog).where(
+            ProgressLog.user_id == user_id,
+            ProgressLog.created_at >= start,
+        )).all())
+        tasks_done = len({item.text for item in logs if item.type == "task"})
+        evaluations = len({item.text for item in logs if item.type == "eval"})
+        stages_cleared = 0
+        focus_count = sum(1 for item in logs if item.type == "focus")
+        homework_done = int(db.scalar(select(func.count(Homework.id)).where(
+            Homework.user_id == user_id,
+            Homework.status == "done",
+            Homework.done_at >= start,
+        )) or 0)
+        exams_passed = int(db.scalar(select(func.count(Exam.id)).where(
+            Exam.user_id == user_id,
+            Exam.actual_score.is_not(None),
+            Exam.actual_score >= Exam.target_score,
+            Exam.recorded_at >= start,
+        )) or 0)
+        word_points = review_points(user_id, db, start.date())
+
+    breakdown = {
+        "tasks": tasks_done * 20,
+        "evaluations": evaluations * 15,
+        "stages": stages_cleared * 50,
+        "focus": focus_count * 5,
+        "homeworks": homework_done * 10,
+        "exams": exams_passed * 15,
+        "words": word_points,
+    }
+    return {**breakdown, "total": sum(breakdown.values())}
+
+
 def owned_goal(db: Session, user_id: int, goal_id: int) -> Goal:
     goal = db.get(Goal, goal_id)
     if goal is None or goal.user_id != user_id:
@@ -218,12 +334,14 @@ def plan_tree(db: Session, plan: Plan) -> list[dict]:
             "id": m.id,
             "title": m.title,
             "start_date": m.start_date,
+            "end_date": m.end_date,
             "tasks": [
                 {
                     "id": t.id,
                     "status": t.status,
                     "due_date": t.due_date,
                     "est_hours": t.est_hours,
+                    "locked": bool(getattr(t, "locked", False)),
                     "score": t.submission.evaluation.score if t.submission and t.submission.evaluation else None,
                 }
                 for t in m.tasks
@@ -358,15 +476,39 @@ def create_goal(body: GoalIn, user: User = Depends(get_current_user), db: Sessio
     if body.deadline <= date.today():
         raise HTTPException(status_code=400, detail="完成时间必须晚于今天")
     profile = user.profile
-    facts = db.scalars(select(ProfileFact).where(ProfileFact.user_id == user.id)).all()
+    weekly_hours = body.weekly_hours if body.weekly_hours is not None else (profile.weekly_hours if profile else 8)
+    if body.weekly_hours is not None and profile is not None:
+        profile.weekly_hours = body.weekly_hours
+    clarification = {
+        "problem": body.title.strip(),
+        "context": body.detail.strip(),
+        "baseline": body.baseline.strip(),
+        "motivation": body.motivation.strip(),
+        "success_criteria": body.success_criteria.strip(),
+        "constraints": body.constraints.strip(),
+        "weekly_hours": weekly_hours,
+    }
+    facts = confirmed_facts(db, user.id)
+    clarification_lines = [
+        f"目标澄清-{label}：{value}"
+        for label, value in (
+            ("当前基础", clarification["baseline"]),
+            ("学习动机", clarification["motivation"]),
+            ("完成标准", clarification["success_criteria"]),
+            ("时间与限制", clarification["constraints"]),
+        )
+        if value
+    ]
     analysis = ai_engine.analyze_goal(
         title=body.title,
         detail=body.detail,
         deadline=body.deadline,
-        weekly_hours=profile.weekly_hours if profile else 8,
+        weekly_hours=weekly_hours,
         skill_count=len(profile.skills or []) if profile else 0,
-        fact_count=len(list(facts)),
+        fact_count=len(facts),
+        profile_facts=([f"{fact.key}：{fact.value}"[:300] for fact in facts] + clarification_lines)[:12],
     )
+    analysis["clarification"] = clarification
     goal = Goal(
         user_id=user.id,
         title=body.title.strip(),
@@ -388,10 +530,23 @@ def generate_plan(goal_id: int, user: User = Depends(get_current_user), db: Sess
     goal = owned_goal(db, user.id, goal_id)
     if current_plan(db, goal.id):
         raise HTTPException(status_code=409, detail="该目标已有成长路线")
-    track = ai_engine.pick_track(goal.title, goal.detail or "")
+    clarification = (goal.analysis or {}).get("clarification") or {}
+    clarification_detail = "\n".join(
+        f"{label}：{clarification[key]}"
+        for key, label in (
+            ("baseline", "当前基础"),
+            ("motivation", "学习动机"),
+            ("success_criteria", "完成标准"),
+            ("constraints", "时间与限制"),
+        )
+        if clarification.get(key)
+    )
+    detail_for_ai = "\n".join(part for part in (goal.detail or "", clarification_detail) if part)
+    track = ai_engine.pick_track(goal.title, detail_for_ai)
     blueprint = ai_engine.build_plan_blueprint(
         track, max(goal.created_at, date.today()), goal.deadline,
-        goal_title=goal.title, goal_detail=goal.detail or "",
+        goal_title=goal.title, goal_detail=detail_for_ai,
+        profile_facts=confirmed_fact_lines(db, user.id),
     )
     plan = Plan(goal_id=goal.id, version=1)
     db.add(plan)
@@ -432,7 +587,13 @@ def get_plan(goal_id: int, user: User = Depends(get_current_user), db: Session =
         raise HTTPException(status_code=404, detail="该目标还没有成长路线")
     data = plan_dict(plan)
     data["history"] = [
-        {"from": a.from_version, "to": a.to_version, "items": a.items or [], "at": _d(a.created_at)}
+        {
+            "from": a.from_version,
+            "to": a.to_version,
+            "items": a.items or [],
+            "at": _d(a.created_at),
+            "restorable": bool(a.snapshot),
+        }
         for a in sorted(plan.adjustments, key=lambda x: x.id, reverse=True)
     ]
     return data
@@ -447,8 +608,85 @@ def plan_suggestions(goal_id: int, user: User = Depends(get_current_user), db: S
     plan = current_plan(db, goal.id)
     if plan is None:
         raise HTTPException(status_code=404, detail="该目标还没有成长路线")
-    items = ai_engine.suggest_adjustments(plan_tree(db, plan), user.profile.weekly_hours if user.profile else 8)
-    return {"items": items, "note": ai_engine.note()}
+    weekly_hours = user.profile.weekly_hours if user.profile else 8
+    items = ai_engine.suggest_adjustments(plan_tree(db, plan), weekly_hours)
+    today = date.today()
+    days_left = max(1, (goal.deadline - today).days + 1)
+    capacity_hours = round(days_left / 7 * weekly_hours, 1)
+    tasks = [task for milestone in plan.milestones for task in milestone.tasks]
+    remaining_hours = sum(task.est_hours for task in tasks if task.status != "done")
+    overdue = sum(1 for task in tasks if task.status != "done" and task.due_date < today)
+    return {
+        "items": items,
+        "note": ai_engine.note(),
+        "health": {
+            "remaining_hours": remaining_hours,
+            "capacity_hours": capacity_hours,
+            "days_left": days_left,
+            "overdue": overdue,
+            "within_capacity": remaining_hours <= capacity_hours + 0.05,
+        },
+    }
+
+
+def _preview_for_keys(goal: Goal, plan: Plan, keys: list[str], weekly_hours: int) -> tuple[dict, list[dict], dict]:
+    today = date.today()
+    available = {
+        item["key"]: item
+        for item in ai_engine.suggest_adjustments(plan_tree_for_preview(plan), weekly_hours)
+    }
+    picked = [available[key] for key in keys if key in available and key != "none"]
+    if not picked:
+        raise HTTPException(status_code=400, detail="没有可预览的调整项")
+    before = snapshot_plan(plan)
+    proposed, warnings = compute_proposed(before, picked, today)
+    days_left = max(1, (goal.deadline - today).days + 1)
+    capacity_hours = round(days_left / 7 * weekly_hours, 1)
+    preview = build_preview(
+        before, proposed, picked,
+        today=today, capacity_hours=capacity_hours, warnings=warnings,
+    )
+    return preview, picked, proposed
+
+
+def plan_tree_for_preview(plan: Plan) -> list[dict]:
+    """仅从 ORM 关系构造调整建议输入，不依赖数据库 Session。"""
+    return [
+        {
+            "id": milestone.id,
+            "title": milestone.title,
+            "start_date": milestone.start_date,
+            "end_date": milestone.end_date,
+            "tasks": [
+                {
+                    "id": task.id,
+                    "title": task.title,
+                    "status": task.status,
+                    "due_date": task.due_date,
+                    "est_hours": task.est_hours,
+                    "locked": bool(getattr(task, "locked", False)),
+                    "score": task.submission.evaluation.score
+                    if task.submission and task.submission.evaluation else None,
+                }
+                for task in milestone.tasks
+            ],
+        }
+        for milestone in plan.milestones
+    ]
+
+
+@router.post("/goals/{goal_id}/plan/preview", tags=["计划调整"])
+def preview_plan_adjustment(goal_id: int, body: AdjustIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    goal = owned_goal(db, user.id, goal_id)
+    plan = current_plan(db, goal.id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="该目标还没有成长路线")
+    if body.expected_version is not None and body.expected_version != plan.version:
+        raise HTTPException(status_code=409, detail="计划已更新，请刷新后重新预览")
+    weekly_hours = user.profile.weekly_hours if user.profile else 8
+    preview, _, _ = _preview_for_keys(goal, plan, body.keys, weekly_hours)
+    preview["note"] = ai_engine.note()
+    return preview
 
 
 @router.post("/goals/{goal_id}/plan/adjust", tags=["计划调整"])
@@ -457,53 +695,68 @@ def adjust_plan(goal_id: int, body: AdjustIn, user: User = Depends(get_current_u
     plan = current_plan(db, goal.id)
     if plan is None:
         raise HTTPException(status_code=404, detail="该目标还没有成长路线")
-
-    available = {i["key"]: i for i in ai_engine.suggest_adjustments(plan_tree(db, plan), 8)}
-    picked = [available[k] for k in body.keys if k in available and k != "none"]
-    if not picked:
-        raise HTTPException(status_code=400, detail="没有可应用的调整项")
-
-    today = date.today()
-    applied: list[str] = []
-    for item in picked:
-        applied.append(item["title"])
-        if item["key"] == "postpone":
-            for m in plan.milestones:
-                for t in m.tasks:
-                    if t.status != "done" and t.due_date < today:
-                        t.due_date = t.due_date + timedelta(days=14)
-                        if m.end_date < t.due_date:
-                            m.end_date = t.due_date
-        elif item["key"] == "accelerate":
-            for m in plan.milestones:
-                if m.tasks and all(t.status == "todo" for t in m.tasks):
-                    m.start_date = m.start_date - timedelta(days=5)
-                    m.end_date = m.end_date - timedelta(days=5)
-                    for t in m.tasks:
-                        t.due_date = m.end_date
-        elif item["key"] == "compress":
-            target = db.get(Milestone, item["milestone_id"])
-            if target:
-                keep = 0
-                for t in sorted(target.tasks, key=lambda x: x.id):
-                    if t.status != "todo":
-                        continue
-                    keep += 1
-                    if keep > 2:
-                        db.delete(t)
-        elif item["key"] == "split":
-            for m in plan.milestones:
-                for t in m.tasks:
-                    if t.status != "done":
-                        t.est_hours = max(1, round(t.est_hours * 0.7))
-
+    if body.expected_version is not None and body.expected_version != plan.version:
+        raise HTTPException(status_code=409, detail="计划已更新，请刷新后重新预览")
+    weekly_hours = user.profile.weekly_hours if user.profile else 8
+    preview, picked, proposed = _preview_for_keys(goal, plan, body.keys, weekly_hours)
+    if not preview["can_apply"]:
+        raise HTTPException(status_code=400, detail="所选调整不会产生实际变化，请重新选择")
+    before = snapshot_plan(plan)
+    apply_snapshot_to_plan(db, plan, proposed, preserve_status=True, delete_missing=True)
     old_version = plan.version
     plan.version = old_version + 1
-    db.add(PlanAdjustment(plan_id=plan.id, from_version=old_version, to_version=plan.version, items=applied))
-    log_event(db, user.id, "plan", f"应用 AI 计划调整，计划升级至 v{plan.version}")
+    applied = [item["title"] for item in picked]
+    db.add(PlanAdjustment(
+        plan_id=plan.id,
+        from_version=old_version,
+        to_version=plan.version,
+        items=applied,
+        snapshot=before,
+    ))
+    log_event(db, user.id, "plan", f"确认计划调整：{'；'.join(applied)[:220]}")
     db.commit()
-    db.refresh(plan)
-    return plan_dict(plan)
+    db.expire_all()
+    refreshed = current_plan(db, goal.id)
+    return plan_dict(refreshed)
+
+
+@router.post("/goals/{goal_id}/plan/restore/{target_version}", tags=["计划调整"])
+def restore_plan_version(
+    goal_id: int,
+    target_version: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    goal = owned_goal(db, user.id, goal_id)
+    plan = current_plan(db, goal.id)
+    if plan is None:
+        raise HTTPException(status_code=404, detail="该目标还没有成长路线")
+    if target_version == plan.version:
+        raise HTTPException(status_code=400, detail="当前已经是该版本")
+    adjustment = db.scalar(
+        select(PlanAdjustment).where(
+            PlanAdjustment.plan_id == plan.id,
+            PlanAdjustment.from_version == target_version,
+        ).order_by(PlanAdjustment.id.desc())
+    )
+    if adjustment is None or not adjustment.snapshot:
+        raise HTTPException(status_code=404, detail="该版本没有可恢复的计划快照")
+    before = snapshot_plan(plan)
+    apply_snapshot_to_plan(db, plan, adjustment.snapshot, preserve_status=True, delete_missing=True)
+    old_version = plan.version
+    plan.version = old_version + 1
+    db.add(PlanAdjustment(
+        plan_id=plan.id,
+        from_version=old_version,
+        to_version=plan.version,
+        items=[f"恢复到 v{target_version}"],
+        snapshot=before,
+    ))
+    log_event(db, user.id, "plan", f"恢复计划到 v{target_version}，生成 v{plan.version}；已完成进度保留")
+    db.commit()
+    db.expire_all()
+    refreshed = current_plan(db, goal.id)
+    return plan_dict(refreshed)
 
 
 # --------------------------------------------------------------------------- #
@@ -522,6 +775,8 @@ def patch_task(task_id: int, body: TaskPatch, user: User = Depends(get_current_u
         task.status = body.status
     if body.category is not None:
         task.category = (body.category.strip() or "未分类")[:40]
+    if body.locked is not None:
+        task.locked = bool(body.locked)
     if body.status == "done":
         log_event(db, user.id, "task", f"完成任务「{task.title}」")
     db.commit()
@@ -596,9 +851,9 @@ def analysis(goal_id: int | None = None, user: User = Depends(get_current_user),
     def clamp(v, lo, hi):
         return max(lo, min(hi, round(v)))
 
-    facts = db.scalars(select(ProfileFact).where(ProfileFact.user_id == user.id)).all()
+    facts = confirmed_facts(db, user.id)
     abilities = [
-        {"k": "目标清晰度", "v": 88 if len(list(facts)) >= 4 else 66 if len(list(facts)) >= 2 else 38},
+        {"k": "目标清晰度", "v": 88 if len(facts) >= 4 else 66 if len(facts) >= 2 else 38},
         {"k": "执行稳定性", "v": clamp(60 + (pct - pace) * 1.5 - overdue * 7, 12, 98)},
         {"k": "成果质量", "v": avg_score},
         {"k": "投入强度", "v": clamp(hours / max(1, expected) * 100, 10, 100)},
@@ -642,10 +897,8 @@ def analysis(goal_id: int | None = None, user: User = Depends(get_current_user),
     exam_passed = sum(1 for e in scored_exams if e.actual_score >= e.target_score)
     achievement = round(exam_passed / len(scored_exams) * 100) if scored_exams else 0
     from .word_study import review_points
-    points = (review_points(user.id, db) +
-        done * 20 + len(scores) * 15 + stages_cleared * 50
-        + focus_count * 5 + hw_done * 10 + exam_passed * 15
-    )
+    point_breakdown = compute_points(user.id, db, goal_id=goal.id)
+    points = point_breakdown["total"]
     badges = [
         {"key": "first", "name": "初次行动", "emoji": "🌱", "got": done >= 1, "condition": "完成 1 项任务"},
         {"key": "streak", "name": "连续一周", "emoji": "🔥", "got": streak >= 7, "condition": "连续 7 天有行动"},
@@ -658,13 +911,28 @@ def analysis(goal_id: int | None = None, user: User = Depends(get_current_user),
         {"key": "finish", "name": "全部完成", "emoji": "👑", "got": pct >= 100, "condition": "完成全部任务"},
     ]
 
-    insight = (
-        f"你已完成 {pct}% 的任务，成果平均 {avg_score} 分，说明产出质量稳定。接下来应该把重心从「完成任务」转向「把成果串成一个完整作品」。"
-        if pct >= 60 else
-        f"当前有 {overdue} 项任务过期，完成率 {pct}%。建议减少同时推进的任务数，优先把一项做完并提交成果，否则计划会持续失效。"
-        if overdue else
-        f"完成率 {pct}%，处于起步阶段。保持每周 {user.profile.weekly_hours if user.profile else 8} 小时投入，两周后回来对比一次能力变化。"
-    )
+    if pct >= 100:
+        insight = (
+            f"这个目标的任务已全部完成，成果平均 {avg_score} 分。可以回顾成长分析，或新建下一个目标。"
+            if scores else
+            "这个目标的任务已全部完成，但还没有成果评价记录。可以补交成果说明，或新建下一个目标。"
+        )
+    elif overdue:
+        insight = (
+            f"当前有 {overdue} 项任务过期，完成率 {pct}%。"
+            "建议先处理最接近截止日的一项，减少同时推进的任务数。"
+        )
+    elif pct >= 60:
+        insight = (
+            f"已完成 {pct}% 的任务，"
+            + (f"已有成果平均 {avg_score} 分。" if scores else "还没有成果评价记录。")
+            + "接下来重点完成当前阶段，并把成果整理成可展示的作品。"
+        )
+    else:
+        insight = (
+            f"完成率 {pct}%，处于起步阶段。保持每周 "
+            f"{user.profile.weekly_hours if user.profile else 8} 小时投入，先完成当前阶段的第一项任务。"
+        )
 
     return {
         "goal": goal_dict(goal),
@@ -710,13 +978,141 @@ def ai_status(user: User = Depends(get_current_user)):
     return llm.status()
 
 
+@router.get("/system/doctor", tags=["系统"])
+def system_doctor(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """系统自检：逐项检查运行环境，返回通过/警告/失败，不泄露密钥。"""
+    checks: list[dict] = []
+
+    def add(name: str, ok: bool, detail: str, warn: bool = False) -> None:
+        checks.append({"name": name, "status": "warn" if warn else ("ok" if ok else "fail"), "detail": detail})
+
+    try:
+        db.scalars(select(User).limit(1)).all()
+        add("数据库连接", True, "SQLite 连接与查询正常")
+    except Exception as exc:  # noqa: BLE001 - 自检需要捕获所有异常
+        add("数据库连接", False, f"查询失败：{type(exc).__name__}")
+
+    from .db import engine
+    try:
+        table_count = len(engine.dialect.get_table_names(engine.connect()))
+        add("数据表", table_count >= 10, f"检测到 {table_count} 张表")
+    except Exception as exc:  # noqa: BLE001
+        add("数据表", False, f"读取表结构失败：{type(exc).__name__}")
+
+    ai = llm.status()
+    if ai["configured"]:
+        add("AI 引擎", True, f"已配置，模型 {ai['model']}（规则引擎可降级）")
+    else:
+        add("AI 引擎", True, "未配置密钥，自动使用本地规则引擎，功能不受影响", warn=True)
+
+    for module, label in (("pypdf", "PDF 解析"), ("openpyxl", "Excel 解析"), ("xlrd", "旧版 Excel 解析")):
+        installed = importlib.util.find_spec(module) is not None
+        add(label, installed, "已安装" if installed else "未安装，对应格式的文件问答不可用", warn=not installed)
+
+    passed = sum(1 for c in checks if c["status"] == "ok")
+    failed = sum(1 for c in checks if c["status"] == "fail")
+    return {
+        "checks": checks,
+        "summary": {
+            "passed": passed,
+            "warned": sum(1 for c in checks if c["status"] == "warn"),
+            "failed": failed,
+            "healthy": failed == 0,
+        },
+    }
+
+
+@router.post("/assessment/start", tags=["基线评估"])
+def assessment_start(body: AssessmentStartIn, user: User = Depends(get_current_user)):
+    """目标澄清阶段出 3 道基线题，判断当前起点（无模型时用规则题库）。"""
+    return assessment.start_assessment(body.title, body.detail)
+
+
+@router.post("/assessment/score", tags=["基线评估"])
+def assessment_score(body: AssessmentScoreIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """按作答结果给出起点分档与建议。questions 为 start 返回的题目，answers 为所选选项索引。"""
+    try:
+        result = assessment.score_with_questions(body.questions, body.answers)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    log_event(db, user.id, "assessment",
+              f"完成基线评估，答对 {result['correct']}/{result['total']} 题")
+    db.commit()
+    return result
+
+
+def chat_message_dict(message: AIChatMessage) -> dict:
+    return {
+        "id": message.id,
+        "role": message.role,
+        "content": message.content,
+        "engine": message.engine,
+        "created_at": message.created_at.isoformat() if message.created_at else None,
+    }
+
+
+@router.get("/ai/messages", tags=["AI"])
+def ai_messages(
+    limit: int = Query(default=60, ge=1, le=200),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """返回当前账号最近若干条 AI 对话，按时间正序。"""
+    rows = list(db.scalars(
+        select(AIChatMessage)
+        .where(AIChatMessage.user_id == user.id)
+        .order_by(AIChatMessage.id.desc())
+        .limit(limit)
+    ).all())
+    return [chat_message_dict(message) for message in reversed(rows)]
+
+
+@router.delete("/ai/messages", tags=["AI"])
+def clear_ai_messages(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    ids = list(db.scalars(select(AIChatMessage.id).where(AIChatMessage.user_id == user.id)).all())
+    if ids:
+        db.execute(delete(AIChatMessage).where(AIChatMessage.id.in_(ids)))
+        db.commit()
+    return {"ok": True, "deleted": len(ids)}
+
+
 @router.post("/ai/chat", tags=["AI"])
 def ai_chat(body: ChatIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """AI 助手自由问答。模型不可用时返回 fallback，由前端用本地规则回答。"""
+    """AI 助手自由问答：保存历史并把最近对话交给模型/规则引擎作为上下文。"""
     context = dict(body.context or {})
     context.setdefault("user_name", user.name)
-    answer, engine = ai_engine.answer_question(body.question, context)
-    return {"answer": answer, "engine": engine, "fallback": answer is None}
+    question = body.question.strip()
+    recent_rows = list(db.scalars(
+        select(AIChatMessage)
+        .where(AIChatMessage.user_id == user.id)
+        .order_by(AIChatMessage.id.desc())
+        .limit(12)
+    ).all())
+    history = [{"role": item.role, "content": item.content} for item in reversed(recent_rows)]
+    db.add(AIChatMessage(user_id=user.id, role="user", content=question, engine="user"))
+    db.flush()
+    answer, engine = ai_engine.answer_question(question, context, history=history)
+    assistant_message = AIChatMessage(user_id=user.id, role="assistant", content=answer, engine=engine)
+    db.add(assistant_message)
+    db.flush()
+    # 每个账号保留最近 200 条，避免演示库无限增长。
+    excess_ids = list(db.scalars(
+        select(AIChatMessage.id)
+        .where(AIChatMessage.user_id == user.id)
+        .order_by(AIChatMessage.id.desc())
+        .offset(200)
+    ).all())
+    if excess_ids:
+        db.execute(delete(AIChatMessage).where(AIChatMessage.id.in_(excess_ids)))
+    db.commit()
+    db.refresh(assistant_message)
+    return {
+        "answer": answer,
+        "engine": engine,
+        "fallback": engine != llm.ENGINE_NAME,
+        "message_id": assistant_message.id,
+        "created_at": assistant_message.created_at.isoformat() if assistant_message.created_at else None,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -1010,6 +1406,8 @@ def _owned_homework(db: Session, user_id: int, homework_id: int) -> Homework:
 @router.get("/homeworks", tags=["作业"])
 def list_homeworks(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     """作业列表 + 按科目汇总统计。作业数据独立存储，不侵入目标/任务体系。"""
+    from .models import CourseSpace
+
     today = date.today()
     items = db.scalars(
         select(Homework).where(Homework.user_id == user.id).order_by(Homework.due_date, Homework.id)
@@ -1029,6 +1427,42 @@ def list_homeworks(user: User = Depends(get_current_user), db: Session = Depends
                 c["overdue"] += 1
     courses = sorted(by_course.values(), key=lambda x: (-x["total"], x["course"]))
 
+    # 科目选项与「我的课程」同步：先按我的课程顺序（updated_at desc），
+    # 再补作业里出现但尚未建课程的科目（total desc, name），同名去重。
+    # 没有作业的课程也会出现在 subjects 中（total=0），供筛选、概览和新增/导入使用。
+    spaces = db.scalars(select(CourseSpace).where(
+        CourseSpace.user_id == user.id).order_by(CourseSpace.updated_at.desc())).all()
+    subjects: list[dict] = []
+    seen: set[str] = set()
+    for space in spaces:
+        name = (space.name or "").strip()
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        stats = by_course.get(name, {"total": 0, "todo": 0, "done": 0, "overdue": 0})
+        subjects.append({
+            "name": name,
+            "total": stats["total"],
+            "todo": stats["todo"],
+            "done": stats["done"],
+            "overdue": stats["overdue"],
+            "from_course": True,
+            "from_homework": name in by_course,
+        })
+    for c in courses:
+        if c["course"] in seen:
+            continue
+        seen.add(c["course"])
+        subjects.append({
+            "name": c["course"],
+            "total": c["total"],
+            "todo": c["todo"],
+            "done": c["done"],
+            "overdue": c["overdue"],
+            "from_course": False,
+            "from_homework": True,
+        })
+
     summary = {
         "total": len(rows),
         "todo": sum(1 for r in rows if r["status"] == "todo"),
@@ -1040,6 +1474,7 @@ def list_homeworks(user: User = Depends(get_current_user), db: Session = Depends
     return {
         "items": rows,
         "courses": courses,
+        "subjects": subjects,
         "summary": summary,
     }
 
@@ -1133,6 +1568,17 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
                     continue
                 due = t.due_date
                 if due <= week_end:
+                    days_left = (due - today).days
+                    if days_left < 0:
+                        reason = f"已逾期 {-days_left} 天，优先清理"
+                    elif days_left == 0:
+                        reason = "今天截止"
+                    elif days_left == 1:
+                        reason = "明天截止，提前启动"
+                    elif t.status == "doing":
+                        reason = "进行中，保持推进"
+                    else:
+                        reason = f"{days_left} 天后截止，排在今日窗口"
                     task_items.append({
                         "id": t.id,
                         "title": t.title,
@@ -1145,6 +1591,7 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
                         "overdue": due < today,
                         "due_today": due == today,
                         "est_hours": t.est_hours,
+                        "reason": reason,
                     })
     task_items.sort(key=lambda x: (x["due"], 0 if x["status"] == "doing" else 1))
 
@@ -1155,6 +1602,17 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
     hw_items = []
     for h in hws:
         if h.due_date <= week_end:
+            days_left = (h.due_date - today).days
+            if days_left < 0:
+                reason = f"已逾期 {-days_left} 天，优先补交"
+            elif days_left == 0:
+                reason = "今天截止"
+            elif days_left == 1:
+                reason = "明天截止"
+            elif h.priority == "high":
+                reason = f"{days_left} 天后截止，高优先级"
+            else:
+                reason = f"{days_left} 天后截止"
             hw_items.append({
                 "id": h.id,
                 "title": h.title,
@@ -1165,6 +1623,7 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
                 "status": h.status,
                 "overdue": h.due_date < today,
                 "due_today": h.due_date == today,
+                "reason": reason,
             })
     hw_items.sort(key=lambda x: (x["due"], 0 if x["priority"] == "high" else 1))
 
@@ -1178,11 +1637,40 @@ def today_view(user: User = Depends(get_current_user), db: Session = Depends(get
     ).all()
     focus_minutes = sum(int(m.group(1)) for x in focus_today if (m := re.search(r"(\d+)\s*分钟", x.text or "")))
 
+    # 近 7 天负荷：按天统计行动条目，结合今日待办量给出降载建议。
+    week_start = today - timedelta(days=6)
+    recent_logs = db.scalars(
+        select(ProgressLog).where(
+            ProgressLog.user_id == user.id,
+            ProgressLog.created_at >= datetime.combine(week_start, datetime.min.time()),
+        )
+    ).all()
+    daily_load = {d: 0 for d in [(week_start + timedelta(days=i)).isoformat() for i in range(7)]}
+    for log in recent_logs:
+        key = log.created_at.date().isoformat()
+        if key in daily_load:
+            daily_load[key] += 1
+    today_actions = daily_load.get(today.isoformat(), 0)
+    todo_hours = sum((x.get("est_hours") or 0) for x in task_items)
+    load_level = "high" if today_actions >= 8 or todo_hours >= 8 else ("medium" if today_actions >= 4 or todo_hours >= 4 else "low")
+    load_tip = {
+        "high": "今天安排偏满，建议先做逾期与今天截止的，其余顺延",
+        "medium": "今日任务适中，按截止顺序推进即可",
+        "low": "今天比较宽松，适合做一点间隔复习或查漏补缺",
+    }[load_level]
+
     return {
         "date": today.isoformat(),
         "tasks": task_items,
         "homeworks": hw_items,
         "focus": {"count": len(focus_today), "minutes": focus_minutes},
+        "load": {
+            "daily": [{"date": d, "count": n} for d, n in daily_load.items()],
+            "today_actions": today_actions,
+            "todo_hours": todo_hours,
+            "level": load_level,
+            "tip": load_tip,
+        },
         "counts": {
             "task_overdue": sum(1 for x in task_items if x["overdue"]),
             "task_today": sum(1 for x in task_items if x["due_today"]),
@@ -1342,8 +1830,8 @@ def weekly_report(user: User = Depends(get_current_user), db: Session = Depends(
         daily[d] = daily.get(d, 0) + 1
 
     task_done = count("task") + count("eval")
-    from .word_study import review_points
-    points = review_points(user.id, db, monday) + task_done * 20 + count("eval") * 15 + count("focus") * 5 + len(hw_done_week) * 10
+    point_breakdown = compute_points(user.id, db, start=start_dt)
+    points = point_breakdown["total"]
 
     highlights: list[str] = []
     if count("course"):

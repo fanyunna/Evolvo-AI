@@ -2,6 +2,11 @@ import type {
   AiStatus,
   AnalysisData,
   ChatResult,
+  ChatMessage,
+  DoctorResult,
+  AssessmentQuestion,
+  AssessmentScore,
+  AssessmentStart,
   Exam,
   ExamData,
   Fact,
@@ -9,10 +14,14 @@ import type {
   Goal,
   Homework,
   HomeworkData,
+  HomeworkImportItem,
+  HomeworkImportPreview,
   Me,
   Plan,
+  PlanPreview,
+  PlanSuggestionsResult,
   Profile,
-  Suggestion,
+  ProfileDocument,
   Task,
   TodayData,
   WeeklyReport,
@@ -75,10 +84,37 @@ export const api = {
 
   deleteFact: (id: number) => request<{ ok: boolean }>(`/profile/facts/${id}`, { method: 'DELETE' }),
 
+  // AI 认知中心：本地资料上传、解析与重新分析（接入大模型后自动走语义分析）
+  profileDocuments: () => request<ProfileDocument[]>('/profile/documents'),
+
+  uploadProfileDocument: (filename: string, data: string, category: 'resume_note' | 'project') =>
+    request<ProfileDocument>('/profile/documents', {
+      method: 'POST', body: body({ filename, data, category }),
+    }),
+
+  reanalyzeProfileDocument: (id: number) =>
+    request<ProfileDocument>(`/profile/documents/${id}/reanalyze`, { method: 'POST' }),
+
+  reanalyzeProfileDocuments: () =>
+    request<{ analyzed: number; engine: string; documents: ProfileDocument[] }>(
+      '/profile/reanalyze', { method: 'POST' },
+    ),
+
+  deleteProfileDocument: (id: number) =>
+    request<{ ok: boolean; removed_facts: number }>(`/profile/documents/${id}`, { method: 'DELETE' }),
+
   goals: () => request<Goal[]>('/goals'),
 
-  createGoal: (title: string, detail: string, deadline: string) =>
-    request<Goal>('/goals', { method: 'POST', body: body({ title, detail, deadline }) }),
+  createGoal: (input: {
+    title: string
+    detail?: string
+    deadline: string
+    baseline?: string
+    motivation?: string
+    success_criteria?: string
+    constraints?: string
+    weekly_hours?: number
+  }) => request<Goal>('/goals', { method: 'POST', body: body(input) }),
 
   generatePlan: (goalId: number) =>
     request<Plan>(`/goals/${goalId}/plan`, { method: 'POST' }),
@@ -86,12 +122,22 @@ export const api = {
   plan: (goalId: number) => request<Plan>(`/goals/${goalId}/plan`),
 
   suggestions: (goalId: number) =>
-    request<{ items: Suggestion[]; note: string }>(`/goals/${goalId}/plan/suggestions`),
+    request<PlanSuggestionsResult>(`/goals/${goalId}/plan/suggestions`),
 
-  adjust: (goalId: number, keys: string[]) =>
-    request<Plan>(`/goals/${goalId}/plan/adjust`, { method: 'POST', body: body({ keys }) }),
+  previewAdjust: (goalId: number, keys: string[], expectedVersion?: number) =>
+    request<PlanPreview>(`/goals/${goalId}/plan/preview`, {
+      method: 'POST', body: body({ keys, expected_version: expectedVersion }),
+    }),
 
-  patchTask: (taskId: number, patch: { status?: Task['status']; category?: string }) =>
+  adjust: (goalId: number, keys: string[], expectedVersion?: number) =>
+    request<Plan>(`/goals/${goalId}/plan/adjust`, {
+      method: 'POST', body: body({ keys, expected_version: expectedVersion }),
+    }),
+
+  restorePlan: (goalId: number, version: number) =>
+    request<Plan>(`/goals/${goalId}/plan/restore/${version}`, { method: 'POST' }),
+
+  patchTask: (taskId: number, patch: { status?: Task['status']; category?: string; locked?: boolean }) =>
     request<Task>(`/tasks/${taskId}`, { method: 'PATCH', body: body(patch) }),
 
   submit: (taskId: number, content: string, fileName: string) =>
@@ -101,9 +147,19 @@ export const api = {
     request<AnalysisData>(`/analysis${goalId ? `?goal_id=${goalId}` : ''}`),
 
   aiStatus: () => request<AiStatus>('/ai/status'),
+  doctor: () => request<DoctorResult>('/system/doctor'),
+  assessmentStart: (title: string, detail: string) =>
+    request<AssessmentStart>('/assessment/start', { method: 'POST', body: body({ title, detail }) }),
+  assessmentScore: (questions: AssessmentQuestion[], answers: number[]) =>
+    request<AssessmentScore>('/assessment/score', { method: 'POST', body: body({ questions, answers }) }),
 
   chat: (question: string, context: Record<string, unknown>) =>
     request<ChatResult>('/ai/chat', { method: 'POST', body: body({ question, context }) }),
+
+  chatMessages: (limit = 60) => request<ChatMessage[]>(`/ai/messages?limit=${limit}`),
+
+  clearChatMessages: () =>
+    request<{ ok: boolean; deleted: number }>('/ai/messages', { method: 'DELETE' }),
 
   buildVocab: (text: string, minLength = 3) =>
     request<{ words: string[]; count: number; text: string; hint: string }>(
@@ -143,6 +199,17 @@ export const api = {
   }) => request<Homework>(`/homeworks/${id}`, { method: 'PATCH', body: body(patch) }),
 
   deleteHomework: (id: number) => request<{ ok: boolean }>(`/homeworks/${id}`, { method: 'DELETE' }),
+
+  // 作业批量导入：先解析预览（支持多个 JSON / CSV / Excel），核对后再确认写入
+  previewHomeworkImport: (files: { filename: string; data: string }[], defaultCourse = '') =>
+    request<HomeworkImportPreview>('/homeworks/import/preview', {
+      method: 'POST', body: body({ files, default_course: defaultCourse }),
+    }),
+
+  importHomeworks: (items: HomeworkImportItem[]) =>
+    request<{ created: number; skipped: number }>('/homeworks/import', {
+      method: 'POST', body: body({ items }),
+    }),
 
   today: () => request<TodayData>('/today'),
 

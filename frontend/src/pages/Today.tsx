@@ -91,6 +91,7 @@ export default function TodayPage({ me, go }: PageProps) {
             {item.kind === 'homework' && item.priority === 'high' && <span className="td-pri">高优先</span>}
             {item.kind === 'task' && item.status === 'doing' && <span className="tag primary">进行中</span>}
           </div>
+          {item.reason && <div className="td-reason"><Icon name="sparkle" /> 排期理由：{item.reason}</div>}
         </div>
         <div className={`td-due ${due.cls}`}>
           <Icon name="clock" /> {due.text}
@@ -106,7 +107,7 @@ export default function TodayPage({ me, go }: PageProps) {
     <div className="wrap">< TodayLearning open={() => go('courses')} />
       <div className="page-head">
         <div>
-          <h1>今天 {greet()}，{me.name} ☀️</h1>
+          <h1>今天 {greet()}，{me.name}</h1>
           <div className="sub">{dateLabel} · 这是你今天要处理的全部事项</div>
         </div>
         <button className="btn btn-primary" onClick={() => go('focus')}>
@@ -130,6 +131,28 @@ export default function TodayPage({ me, go }: PageProps) {
           <div><b>{data?.focus.minutes ?? 0}</b><span>专注分钟</span></div>
         </div>
       </div>
+
+      {data?.load && (
+        <section className="td-load">
+          <div className="td-load-head">
+            <b>近 7 天学习负荷</b>
+            <span className={`td-load-level ${data.load.level}`}>
+              {data.load.level === 'high' ? '偏高' : data.load.level === 'medium' ? '适中' : '轻松'}
+            </span>
+          </div>
+          <div className="td-load-bars">
+            {data.load.daily.map((d) => {
+              const max = Math.max(1, ...data.load.daily.map((x) => x.count))
+              return (
+                <div className="td-load-bar" key={d.date} title={`${d.date} · ${d.count} 次行动`}>
+                  <span style={{ height: `${Math.max(6, (d.count / max) * 100)}%` }} />
+                </div>
+              )
+            })}
+          </div>
+          <div className="td-load-tip"><Icon name="sparkle" /> {data.load.tip}</div>
+        </section>
+      )}
 
       {overdue.length > 0 && (
         <section className="td-section">

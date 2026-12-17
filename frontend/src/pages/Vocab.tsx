@@ -87,8 +87,11 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
           <div className="sub">导入词书或从英文文本整理单词，保存后开始复习。</div>
         </div>
         <div style={{ display: 'flex', gap: 9 }}>
+          <button className="btn btn-primary" onClick={() => go('review')}>
+            开始复习卡片
+          </button>
           <a className="btn btn-soft" href={BUBEI_HOME} target="_blank" rel="noopener noreferrer">
-            🔗 打开不背单词
+            打开不背单词
           </a>
           <button className="btn btn-ghost" onClick={() => go('settings')}>
             <Icon name="route" />
@@ -133,7 +136,7 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
           </div>
           {words.length === 0 ? (
             <div className="vocab-empty">
-              <div style={{ fontSize: 34 }}>📝</div>
+              <div className="empty-monogram">生词</div>
               <p className="muted" style={{ fontSize: 12.5, marginTop: 8, lineHeight: 1.8 }}>
                 还没有词表。<br />在左侧粘贴英文文本并点击「提取生词」。
               </p>
@@ -164,7 +167,7 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
                 rel="noopener noreferrer"
                 style={{ marginTop: 12 }}
               >
-                🔗 打开不背单词官网，上传词表
+                打开不背单词官网，上传词表
               </a>
               <p className="muted" style={{ fontSize: 11, marginTop: 10, lineHeight: 1.75 }}>
                 导出的 txt 每行一个单词，正是「不背单词 → 自制词书」的导入格式。官网需登录后在右上角「自制词书」上传，约 30 秒同步到 App。

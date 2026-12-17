@@ -1,3 +1,37 @@
+export interface AssessmentQuestion {
+  question: string
+  options: string[]
+  answer?: number
+  explanation?: string
+}
+
+export interface AssessmentStart {
+  questions: AssessmentQuestion[]
+  domain: string
+  engine: string
+  count: number
+}
+
+export interface AssessmentScore {
+  correct: number
+  total: number
+  accuracy: number
+  level: number
+  baseline: string
+  note: string
+}
+
+export interface DoctorCheck {
+  name: string
+  status: 'ok' | 'warn' | 'fail'
+  detail: string
+}
+
+export interface DoctorResult {
+  checks: DoctorCheck[]
+  summary: { passed: number; warned: number; failed: number; healthy: boolean }
+}
+
 export interface Fact {
   id: number
   key: string
@@ -25,6 +59,24 @@ export interface Me {
   profile: Profile
 }
 
+/** AI 认知中心里从本地上传的资料（简历 / 笔记 / 项目资料）及其分析结果。 */
+export interface ProfileDocument {
+  id: number
+  filename: string
+  category: 'resume_note' | 'project' | string
+  category_label: string
+  size: number
+  text_chars: number
+  text_preview: string
+  summary: string
+  engine: string
+  note: string
+  status: string
+  facts: Fact[]
+  created_at: string | null
+  analyzed_at: string | null
+}
+
 export interface GoalAnalysis {
   feasibility: number
   capacity: number
@@ -34,6 +86,17 @@ export interface GoalAnalysis {
   suggestions: string[]
   engine: string
   note: string
+  clarification?: GoalClarification
+}
+
+export interface GoalClarification {
+  problem?: string
+  context?: string
+  baseline?: string
+  motivation?: string
+  success_criteria?: string
+  constraints?: string
+  weekly_hours?: number
 }
 
 export interface GoalPlanInfo {
@@ -52,6 +115,7 @@ export interface Goal {
   status: string
   feasibility: number
   analysis: GoalAnalysis
+  clarification?: GoalClarification
   plan?: GoalPlanInfo | null
 }
 
@@ -73,6 +137,7 @@ export interface Task {
   due: string
   status: 'todo' | 'doing' | 'done'
   category: string
+  locked: boolean
   submission: { content: string; file_name: string; at: string } | null
   evaluation: Evaluation | null
   note?: string
@@ -94,6 +159,7 @@ export interface PlanHistory {
   to: number
   items: string[]
   at: string
+  restorable?: boolean
 }
 
 export interface Plan {
@@ -110,6 +176,67 @@ export interface Suggestion {
   title: string
   detail: string
   milestone_id?: number
+}
+
+export interface PlanPreviewSummary {
+  tasks_before: number
+  tasks_after: number
+  moved_tasks: number
+  shortened_tasks: number
+  removed_tasks: number
+  protected_tasks: number
+  hours_before: number
+  hours_after: number
+  remaining_hours_before: number
+  remaining_hours_after: number
+  capacity_hours: number
+  overdue_before: number
+  overdue_after: number
+  within_capacity: boolean
+}
+
+export interface PlanChange {
+  type: 'removed' | 'rescheduled' | 'shortened' | 'both'
+  task_id: number
+  title: string
+  milestone: string
+  before_due: string | null
+  after_due: string | null
+  before_hours: number | null
+  after_hours: number | null
+  reason: string
+}
+
+export interface PlanPreview {
+  current_version: number
+  proposed_version: number
+  selected_keys: string[]
+  summary: PlanPreviewSummary
+  changes: PlanChange[]
+  milestone_changes: {
+    milestone_id: number
+    title: string
+    before_start: string
+    after_start: string
+    before_end: string
+    after_end: string
+  }[]
+  protected_tasks: { task_id: number; title: string; reason: string }[]
+  warnings: string[]
+  can_apply: boolean
+  note: string
+}
+
+export interface PlanSuggestionsResult {
+  items: Suggestion[]
+  note: string
+  health?: {
+    remaining_hours: number
+    capacity_hours: number
+    days_left: number
+    overdue: number
+    within_capacity: boolean
+  }
 }
 
 export interface AnalysisSummary {
@@ -160,6 +287,16 @@ export interface ChatResult {
   answer: string | null
   engine: string
   fallback: boolean
+  message_id?: number
+  created_at?: string | null
+}
+
+export interface ChatMessage {
+  id: number
+  role: 'user' | 'assistant'
+  content: string
+  engine: string
+  created_at?: string | null
 }
 
 export interface FocusBucket {
@@ -197,9 +334,35 @@ export interface HomeworkCourse {
   overdue: number
 }
 
+/** 作业科目选项：来自「我的课程」，并补充仅在作业里出现过的科目。 */
+export interface HomeworkSubject {
+  name: string
+  total: number
+  todo: number
+  done: number
+  overdue: number
+  from_course: boolean
+  from_homework: boolean
+}
+
+export interface HomeworkImportItem {
+  course: string
+  title: string
+  due_date: string
+  detail: string
+  priority: string
+  source_file?: string
+}
+
+export interface HomeworkImportPreview {
+  items: HomeworkImportItem[]
+  errors: { filename: string; row: number | null; message: string }[]
+}
+
 export interface HomeworkData {
   items: Homework[]
   courses: HomeworkCourse[]
+  subjects: HomeworkSubject[]
   summary: {
     total: number
     todo: number
@@ -224,6 +387,7 @@ export interface TodayTask {
   overdue: boolean
   due_today: boolean
   est_hours?: number
+  reason?: string
 }
 
 export interface TodayData {
@@ -231,6 +395,13 @@ export interface TodayData {
   tasks: TodayTask[]
   homeworks: TodayTask[]
   focus: { count: number; minutes: number }
+  load: {
+    daily: { date: string; count: number }[]
+    today_actions: number
+    todo_hours: number
+    level: 'low' | 'medium' | 'high'
+    tip: string
+  }
   counts: {
     task_overdue: number
     task_today: number

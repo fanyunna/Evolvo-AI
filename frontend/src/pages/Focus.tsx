@@ -104,7 +104,7 @@ export default function FocusPage({ goals, activeId, go }: PageProps) {
           task_id: finishedState.taskId ?? undefined,
           task_title: finishedState.taskTitle || undefined,
         })
-        toast(isBreak ? `休息结束，状态不错吧 ☕` : `专注完成 +${res.points_earned} 积分，已记入成长轨迹 🍅`)
+        toast(isBreak ? '休息结束，准备开始下一段专注' : `专注完成 +${res.points_earned} 积分，已记入成长轨迹`)
         await loadStats()
       } catch (e) {
         if (e instanceof ApiError && e.status === 401) toast('登录已过期，请重新登录')
@@ -154,7 +154,7 @@ export default function FocusPage({ goals, activeId, go }: PageProps) {
     <div className="wrap" style={{ maxWidth: 960 }}>
       <div className="page-head">
         <div>
-          <h1>专注番茄钟 🍅</h1>
+          <h1>专注番茄钟</h1>
           <div className="sub">一次只做一件事。每个完成的番茄都会记入成长轨迹，点亮热力图。</div>
         </div>
         <button className="btn btn-ghost" onClick={() => go('board')}>
@@ -244,7 +244,7 @@ export default function FocusPage({ goals, activeId, go }: PageProps) {
         {/* 侧边统计 */}
         <div className="stack" style={{ gap: 16 }}>
           <div className="card card-pad">
-            <div className="card-head"><h3>专注数据</h3><span className="tag plain">🍅 番茄</span></div>
+            <div className="card-head"><h3>专注数据</h3><span className="tag plain">番茄时段</span></div>
             <div className="focus-stats">
               <div className="focus-stat">
                 <b>{stats?.today.count ?? 0}</b>

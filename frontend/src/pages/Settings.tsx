@@ -3,7 +3,7 @@ import type { PageProps } from '../App'
 import { toast } from '../components/ui'
 import { api, setToken } from '../lib/api'
 import { getTheme, setTheme, type Theme } from '../lib/theme'
-import type { AiStatus } from '../lib/types'
+import type { AiStatus, DoctorResult } from '../lib/types'
 
 export default function SettingsPage({ me, reload }: PageProps) {
   const [ai, setAi] = useState<AiStatus | null>(null)
@@ -17,6 +17,20 @@ export default function SettingsPage({ me, reload }: PageProps) {
   const [busy, setBusy] = useState(false)
   const [theme, setThemeState] = useState<Theme>(getTheme())
   const fileRef = useRef<HTMLInputElement>(null)
+  const [doctor, setDoctor] = useState<DoctorResult | null>(null)
+  const [doctorBusy, setDoctorBusy] = useState(false)
+
+  const runDoctor = async () => {
+    setDoctorBusy(true)
+    try {
+      const res = await api.doctor()
+      setDoctor(res)
+    } catch {
+      toast('自检失败，请确认后端服务正常运行')
+    } finally {
+      setDoctorBusy(false)
+    }
+  }
 
   const changeTheme = (t: Theme) => {
     setTheme(t)
@@ -87,7 +101,7 @@ export default function SettingsPage({ me, reload }: PageProps) {
     <div className="wrap" style={{ maxWidth: 720 }}>
       <div className="page-head">
         <div>
-          <h1>设置 ⚙️</h1>
+          <h1>设置</h1>
           <div className="sub">账号 {me.email}</div>
         </div>
       </div>
@@ -129,7 +143,7 @@ export default function SettingsPage({ me, reload }: PageProps) {
           </div>
           <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
             <a className="btn btn-ghost" href="/docs" target="_blank" rel="noreferrer">
-              📘 打开接口文档（Swagger）
+              打开接口文档（Swagger）
             </a>
             <button
               className="btn btn-ghost"
@@ -155,10 +169,10 @@ export default function SettingsPage({ me, reload }: PageProps) {
           <p className="muted" style={{ fontSize: 12, marginBottom: 12 }}>选择你喜欢的界面风格，设置会保存在本机。</p>
           <div className="theme-switch">
             <button className={theme === 'light' ? 'active' : ''} onClick={() => changeTheme('light')}>
-              ☀️ 明亮
+              浅色模式
             </button>
             <button className={theme === 'dark' ? 'active' : ''} onClick={() => changeTheme('dark')}>
-              🌙 深色
+              深色模式
             </button>
           </div>
         </div>
@@ -173,8 +187,8 @@ export default function SettingsPage({ me, reload }: PageProps) {
             导入按标题+日期去重，重复导入不会产生副本，也不会覆盖现有数据。
           </p>
           <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
-            <button className="btn btn-ghost" onClick={exportData}>📥 导出备份</button>
-            <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>📤 导入备份</button>
+            <button className="btn btn-ghost" onClick={exportData}>导出备份</button>
+            <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>导入备份</button>
             <input
               ref={fileRef} type="file" accept="application/json,.json" style={{ display: 'none' }}
               onChange={(e) => {
@@ -199,15 +213,47 @@ export default function SettingsPage({ me, reload }: PageProps) {
             {ai?.model ? `（${ai.model}）` : ''}。
             {ai?.configured
               ? '目标分析、路线生成、成果评价与 AI 助手均由大模型驱动，调用失败时自动降级到规则引擎。'
-              : '未配置 API Key，全部功能由本地规则引擎完成，行为稳定可复现。'}
+              : '当前使用本地规则引擎：目标分析、路线与评价可离线运行；课程资料问答、诊断出题和图片识题需要先配置 API Key。'}
           </p>
           {!ai?.configured && (
             <p className="muted" style={{ lineHeight: 1.85, fontSize: 12, marginTop: 8 }}>
               想接入真实大模型：在 <code style={{ fontFamily: 'var(--mono)' }}>platform.deepseek.com</code> 注册并创建 API Key，
               在 <code style={{ fontFamily: 'var(--mono)' }}>backend/.env</code> 中写入
-              <code style={{ fontFamily: 'var(--mono)' }}> DEEPSEEK_API_KEY=你的密钥 </code>
+              <code style={{ fontFamily: 'var(--mono)' }}> DEEPSEEK_API_KEY=你的密钥 </code>，
+              模型名推荐 <code style={{ fontFamily: 'var(--mono)' }}>deepseek-flash</code>
               并重启服务即可，无需改代码。密钥只留在服务端，不会下发到浏览器。
             </p>
+          )}
+        </div>
+
+        <div className="card card-pad">
+          <div className="card-head">
+            <h3>系统自检</h3>
+            {doctor && (
+              <span className={`tag ${doctor.summary.healthy ? 'ok' : 'danger'}`}>
+                {doctor.summary.healthy ? '环境正常' : `${doctor.summary.failed} 项异常`}
+              </span>
+            )}
+          </div>
+          <p className="muted" style={{ lineHeight: 1.85, fontSize: 12, marginBottom: 10 }}>
+            换电脑或答辩前点一下，检查数据库、数据表、AI 引擎与文件解析依赖是否正常。密钥不会出现在结果里。
+          </p>
+          <button className="btn btn-primary btn-sm" onClick={runDoctor} disabled={doctorBusy}>
+            {doctorBusy ? '正在检查…' : '开始自检'}
+          </button>
+          {doctor && (
+            <div className="doctor-list">
+              {doctor.checks.map((check) => (
+                <div className={`doctor-row ${check.status}`} key={check.name}>
+                  <span className="doctor-dot" />
+                  <b>{check.name}</b>
+                  <span className="doctor-detail">{check.detail}</span>
+                  <span className="doctor-status">
+                    {check.status === 'ok' ? '通过' : check.status === 'warn' ? '提示' : '失败'}
+                  </span>
+                </div>
+              ))}
+            </div>
           )}
         </div>
 

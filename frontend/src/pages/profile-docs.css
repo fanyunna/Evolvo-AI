@@ -1,0 +1,317 @@
+/* AI 认知中心：本地资料上传与「已导入资料」卡片（沿用全局设计变量，兼容深色模式） */
+
+.pdocs-chat .bubble-row .b {
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 本地文件选择按钮（label 包裹隐藏 input，沿用 .btn 外观） ---------- */
+.pdocs-upload-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.pdocs-upload {
+  position: relative;
+  overflow: hidden;
+  cursor: pointer;
+  user-select: none;
+}
+
+.pdocs-upload.disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.pdocs-upload:focus-within {
+  outline: 2px solid var(--violet);
+  outline-offset: 2px;
+}
+
+.pdocs-file-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.pdocs-progress {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-3);
+}
+
+.pdocs-progress::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--violet);
+  animation: pdocs-pulse 1s ease-in-out infinite;
+}
+
+@keyframes pdocs-pulse {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.82);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.pdocs-help {
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 1.75;
+  color: var(--ink-3);
+}
+
+/* ---------- 已导入资料卡片 ---------- */
+.pdocs-state {
+  margin: 2px 0;
+}
+
+.pdocs-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 11px 13px;
+  border-radius: 14px;
+  background: var(--coral-soft);
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.pdocs-error span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pdocs-empty {
+  text-align: center;
+  padding: 22px 14px 16px;
+  border: 1px dashed var(--line);
+  border-radius: 18px;
+  background: var(--bg-2);
+}
+
+.pdocs-empty-icon {
+  width: 38px;
+  height: 38px;
+  margin: 0 auto 8px;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+  background: var(--violet-soft);
+  color: var(--violet);
+}
+
+.pdocs-empty-icon svg {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+}
+
+.pdocs-empty-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  margin-bottom: 5px;
+}
+
+.pdocs-empty p {
+  margin: 0 auto;
+  max-width: 310px;
+  font-size: 11.5px;
+  line-height: 1.7;
+  color: var(--ink-3);
+}
+
+.pdocs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 4px;
+  margin-right: -4px;
+}
+
+.pdocs-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 13px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--bg-2);
+  transition: border-color 0.16s, background 0.16s;
+}
+
+.pdocs-item.open {
+  background: var(--surface);
+}
+
+.pdocs-file-name {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.45;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.pdocs-file-name svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  margin-top: 2px;
+  stroke: var(--ink-3);
+  fill: none;
+  stroke-width: 1.8;
+}
+
+.pdocs-meta,
+.pdocs-stats {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.pdocs-meta .tag,
+.pdocs-stats .tag {
+  font-size: 10.5px;
+  padding: 2px 8px;
+}
+
+.pdocs-dim {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.pdocs-summary {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+
+.pdocs-facts-count {
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+.pdocs-facts-count b {
+  font-size: 12px;
+  color: var(--ink);
+}
+
+.pdocs-note {
+  font-size: 10.5px;
+  line-height: 1.65;
+  color: var(--ink-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 7px 9px;
+  overflow-wrap: anywhere;
+}
+
+.pdocs-preview-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pdocs-toggle {
+  align-self: flex-start;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-2);
+  transition: color 0.15s;
+}
+
+.pdocs-toggle:hover {
+  color: var(--violet);
+}
+
+.pdocs-toggle:focus-visible {
+  outline: 2px solid var(--violet);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.pdocs-preview {
+  margin: 0;
+  max-height: 190px;
+  overflow: auto;
+  padding: 9px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pdocs-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pdocs-actions .btn {
+  padding: 5px 10px;
+  font-size: 11.5px;
+}
+
+.btn.pdocs-danger {
+  color: var(--coral);
+}
+
+.btn.pdocs-danger:hover {
+  color: var(--coral);
+  border-color: var(--coral);
+  background: var(--coral-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pdocs-progress::before {
+    animation: none;
+  }
+}
+
+@media (max-width: 860px) {
+  .pdocs-list {
+    max-height: 420px;
+  }
+}

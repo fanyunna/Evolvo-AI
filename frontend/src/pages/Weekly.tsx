@@ -95,7 +95,7 @@ export default function WeeklyPage({ me }: PageProps) {
     <div className="wrap">
       <div className="page-head">
         <div>
-          <h1>学习周报 📰</h1>
+          <h1>学习周报</h1>
           <div className="sub">{report.week_start} ~ {report.week_end} · 生成于 {report.generated_at}</div>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -126,10 +126,10 @@ export default function WeeklyPage({ me }: PageProps) {
 
       <div className="grid g2" style={{ marginTop: 18, alignItems: 'start' }}>
         <div className="card card-pad">
-          <div className="card-head"><h3>本周亮点</h3><span className="tag ok">✦ {report.highlights.length}</span></div>
+          <div className="card-head"><h3>本周亮点</h3><span className="tag ok">{report.highlights.length} 条</span></div>
           <div className="wr-highlights">
             {report.highlights.map((h, i) => (
-              <div className="wr-highlight" key={i}><span>✦</span>{h}</div>
+              <div className="wr-highlight" key={i}><span>—</span>{h}</div>
             ))}
           </div>
         </div>

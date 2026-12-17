@@ -74,10 +74,10 @@ export default function BoardPage({ goals, activeId, go }: PageProps) {
   const overdue = rows.filter((r) => r.t.status !== 'done' && r.t.due < today).length
   const pct = Math.round((done / Math.max(1, rows.length)) * 100)
 
-  const cols: { key: Task['status']; label: string; emo: string; cls: string }[] = [
-    { key: 'todo', label: '待开始', emo: '🌱', cls: 'col-todo' },
-    { key: 'doing', label: '进行中', emo: '🔥', cls: 'col-doing' },
-    { key: 'done', label: '已完成', emo: '✅', cls: 'col-done' },
+  const cols: { key: Task['status']; label: string; cls: string }[] = [
+    { key: 'todo', label: '待开始', cls: 'col-todo' },
+    { key: 'doing', label: '进行中', cls: 'col-doing' },
+    { key: 'done', label: '已完成', cls: 'col-done' },
   ]
 
   // 按分类分组：每个分类一个小看板
@@ -101,7 +101,7 @@ export default function BoardPage({ goals, activeId, go }: PageProps) {
         </span>
         {t.evaluation && (
           <span className="tag ok" style={{ padding: '0 6px' }}>
-            🏆 {t.evaluation.score}
+            评分 {t.evaluation.score}
           </span>
         )}
         {t.status !== 'done' && t.due < today && (
@@ -121,7 +121,7 @@ export default function BoardPage({ goals, activeId, go }: PageProps) {
     <div className="wrap" style={{ maxWidth: 1000 }}>
       <div className="page-head">
         <div>
-          <h1>任务工作台 📋</h1>
+          <h1>任务工作台</h1>
           <div className="sub">
             {done}/{rows.length} 已完成（{pct}%）· {doing} 项进行中
             {overdue > 0 && (
@@ -182,7 +182,7 @@ export default function BoardPage({ goals, activeId, go }: PageProps) {
             return (
               <div className={`col ${c.cls}`} key={c.key}>
                 <div className="col-head">
-                  <span className="col-emoji">{c.emo}</span>
+                  <span className="col-mark" aria-hidden="true" />
                   <span>{c.label}</span>
                   <span className="n">{items.length}</span>
                 </div>

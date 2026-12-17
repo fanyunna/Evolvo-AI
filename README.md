@@ -1,8 +1,43 @@
-# Evolve AI · 大学生 AI 个人成长助手
+# 知伴（Evolve AI）· 大学生 AI 个人成长助手
 
 《软件项目管理》课程项目 —— 前后端分离的可运行实现（v2）。
 
 原型（纯前端演示版）在 `../evolve-ai/`，本目录是接入数据库与真实接口的实现。
+
+## 2026-12-16 界面与逻辑更新
+
+- **视觉重做**：主界面改为暖纸色 + 墨绿/陶土色的编辑式学习工作台，去掉主流程中的紫色渐变与表情符号；
+- **我的课程工作台**：拆分为「资料库 / 问答与诊断 / 学习记录 / AI 辅导」四个标签页，新增骨架屏、提示气泡、原文出处手风琴与诊断结果弹窗；
+- **首页 AI 指挥台**：输入问题后直接调用 `/api/ai/chat`，显示回答与当前引擎；未配置 Key 时明确退回本地规则；
+- **登录页**：新增三张核心学习闭环轮播卡片，统一“知伴（Evolve AI）”品牌；
+- **画像与积分口径**：目标分析与路线生成只读取已确认画像事实；成长分析与周报共用 `compute_points()`；
+- **默认模型**：更新为 DeepSeek 官方当前推荐的 `deepseek-flash`。
+
+### 学习计划与期末复习升级（同日）
+
+- **目标澄清**：把「新建目标」改为 4 步澄清向导：想解决什么 → 当前基础 → 验收标准与时间 → 确认；回答写入目标分析并成为路线生成依据；
+- **计划调整中心**：调整前先生成预览，展示任务日期/时长变化、受保护任务和容量余量；支持锁定任务、已完成任务自动保护、确认后应用以及从版本记录恢复旧计划；
+- **期末复习题库**：支持选择多份课程资料一次生成 3–10 道复习题，逐题校验原文引文后入库；答错后可生成同考点变式题；
+- **批量作答与错题本**（2026-12-17）：复习题改为「全部选完后一次提交」，新增 `POST /api/courses/{course_id}/practice/answer-batch` 批量作答接口（逐题独立提交、部分成功，某题版本冲突不影响其他题）；生成的题全部进题库，答错的题自动进入「错题本」筛选，题库接口每题返回 `wrong_count` / `attempt_count` / `ever_wrong` 统计；
+- **题库 / 错题本导出**（2026-12-17）：复习题库支持按「全部 / 错题本 / 待复习 / 已掌握」范围一键导出。新增 `GET /api/courses/{course_id}/practice/export?scope=` 返回含正确答案、解析、原文出处、掌握度与作答历史的完整数据；前端可导出 **Markdown**（`.md` 文件直接下载）或 **PDF**（排版打印页另存为 PDF，零第三方依赖、中文友好）；
+- **进阶 RAG 检索**（2026-12-17）：课程资料问答从关键词检索升级为 Advanced RAG（`backend/app/rag.py`）——**切片缓存**（同一文件进程内只解析一次，删除时自动清理）、**Query 改写**（把问题扩展成多个检索式，缓解「汽车/车辆」同义漏检）、**多路召回**（多检索式合并打分）、**LLM 重排**（对候选片段按语义相关性重排，缓解固定取前 N 块漏检）。全程复用现有 DeepSeek、零新增依赖；任一增强步骤失败静默降级到基础检索；重排只筛选既有片段、不改 id，引用角标溯源硬校验保持不变。出题/复习集链路只用「缓存 + 基础检索」，避免多余 LLM 调用；
+- **导航与流程收口**：侧边栏合并为 8 个核心入口，「学习计划」内部统一承载“目标澄清 / 路线与调整”，「我的课程」收成“资料库 / 期末复习 / 学习记录”三步。
+
+### AI 对话历史与移动端（追加）
+
+- **对话历史持久化**：新增 `ai_chat_messages` 表与 `GET/DELETE /api/ai/messages`；AI 对话切换页面或刷新后仍保留，每个账号保留最近 200 条，最近 12 条会作为上下文传给 DeepSeek；规则模式按问题意图回答（逾期、新计划、进度、专注、课程出题等），不再把所有问题都答成同一句提醒，也支持“刚才/上一条/继续”的基础指代；
+- **自动定位最新回答**：发送问题、收到回答或打开对话时，AI 学伴面板会自动滚动到底部；
+- **StudyZone 风格界面**：主视觉改为蓝白渐变、浅蓝画布、白色卡片和蓝青主按钮，保留清晰的数据层级与目标澄清向导；
+- **手机端适配**：≤1180px 时右侧 AI 学伴改为全高抽屉，右下角提供“AI 学伴”悬浮入口；课程、学习计划、计划调整、目标向导和题库均在窄屏下改为单列/双列自适应布局。
+- **期末题库无 Key 兜底**：未配置 DeepSeek 或模型调用失败时，系统会从所选资料原文抽取句子生成本地填空题和同考点变式题，并明确标注“本地规则”；配置 Key 后仍优先使用大模型生成选择题并做原文审核。
+
+## 本次更新（2026-12-14）
+
+根据课程使用反馈做了三处增强，保持原有页面结构与视觉风格：
+
+- **我的课程 · 本地资料**：支持一次选择多个本地文件批量导入（前端按每批 ≤10 个、≤35 MB 分片；单文件 ≤20 MB、单次 ≤20 个 / 60 MB），显示进度并汇总失败原因；原单文件接口保留兼容。新增 `POST /api/courses/{course_id}/files/batch`。
+- **AI 认知中心**：移除写死的演示文件（原「简历_小林.pdf」「学习笔记_第3周.md」等），改为真正从本地选择简历 / 笔记 / 项目资料并真实抽取正文；未配置大模型时用本地规则从原文诚实提取，配置 `DEEPSEEK_API_KEY` 后自动调用 DeepSeek 分析，失败自动降级，并可随时「重新分析」。资料通过 `document_id` 关联画像事实，重新分析 / 删除资料会同步维护事实。新增 `GET/POST /api/profile/documents`、`POST /api/profile/documents/{id}/reanalyze`、`POST /api/profile/reanalyze`、`DELETE /api/profile/documents/{id}`。
+- **作业分类**：筛选下拉、科目概览、新增 / 编辑作业的科目选项与「我的课程」同步（没有作业的课程也会出现）；「分类导入作业」支持一次选择多个 JSON / CSV / XLSX / XLS 文件，解析预览、逐行错误提示、把非课程科目映射到我的课程后按 100 项 / 批导入。`GET /api/homeworks` 新增 `subjects`，新增 `POST /api/homeworks/import/preview`（原 `POST /api/homeworks/import` 保持兼容）。
 
 ## 技术栈
 
@@ -45,6 +80,16 @@ v2 的目标是"看起来像个学生会想用的应用"，而不是后台管理
 - **学习工具闭环**：词书页提取生词后可一键生成 7 天艾宾浩斯复习计划（1/2/4/7 天间隔），
   落成真正的目标+路线+任务，因此能进入任务工作台、被番茄钟绑定、完成后数据回流成长分析——
   把原本孤立的「词书导出」接进了成长闭环。另外还有应用导航（24 个常用学习站点）与日历导出。
+- **有据学习与可解释调度**（借鉴开源调研）：课程问答正文里的 `[1][2]` 是可点角标，点击直接跳到
+  原文件对应页；今日页每条待办显示「排期理由」，并用近 7 天负荷柱状图给出降载建议；
+  设置页有「系统自检」一键检查数据库、数据表、AI 引擎与文件解析依赖；目标澄清第 2 步可做
+  **3 题基线小测**自动判断起点（规则题库兜底，无 Key 也能用），完成写 ProgressLog；
+  题库掌握度从"待复习/已掌握"二分升级为**未接触/已接触/练习中/已掌握**四态，
+  看提示答对不升级、连续作答未独立通过停留在练习中。
+- **本地资料与批量导入**：我的课程支持一次选择多个本地文件批量导入课程资料；
+  「作业分类」的科目选项与「我的课程」同步，并支持一次选择多个 JSON / CSV / XLSX / XLS 文件预览后批量导入作业。
+- **AI 认知中心真实资料解析**：上传本地简历 / 笔记 / 项目资料后真实抽取正文（PDF/DOCX/PPTX/TXT/MD/CSV）；
+  未配置大模型时用本地规则提取，配置 Key 后由 DeepSeek 归纳为待确认画像事实，可逐条确认或重新分析。
 
 游戏化数据的计算在 `build_analysis_response()`（`backend/app/api.py`）：
 
@@ -169,13 +214,33 @@ evolve-ai-app/
 | POST | /api/homeworks | 新增作业（科目、标题、截止日期、优先级） |
 | PATCH | /api/homeworks/{id} | 编辑作业 / 改状态（完成写日志并 +10 积分） |
 | DELETE | /api/homeworks/{id} | 删除作业 |
-| GET | /api/today | 今日视图：聚合今日/逾期任务与作业、今日番茄 |
+| GET | /api/today | 今日视图：任务/作业带 `reason` 排期理由，含近 7 天 `load` 负荷与降载提示 |
+| GET | /api/system/doctor | 系统自检：数据库/数据表/AI 引擎/文件解析依赖逐项检查（不泄露密钥） |
+| POST | /api/assessment/start | 基线评估出题（3 题，模型不可用回退规则题库） |
+| POST | /api/assessment/score | 基线评分：按答对数映射四档起点并写 ProgressLog |
 | GET/POST | /api/exams | 考试列表（含达成率统计）/ 新增考试 |
 | PATCH/DELETE | /api/exams/{id} | 填成绩（达成 +15 积分）/ 删除考试 |
 | GET | /api/weekly-report | 学习周报数据（本周投入与产出） |
 | GET | /api/backup | 导出当前用户全部数据为 JSON |
 | POST | /api/restore | 导入备份（按标题+日期去重，幂等） |
 | POST | /api/review/record | 记录一轮单词翻卡自测结果 |
+
+### 本次新增接口（2026-12-14）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | /api/courses/{course_id}/practice/answer-batch | 批量提交复习题作答（≤50 题，逐题独立提交、部分成功；幂等 + 乐观锁，单题失败不影响其他题） |
+| GET | /api/courses/{course_id}/practice/export?scope=all\|wrong\|review\|mastered | 导出题库/错题本完整数据（含答案、解析、原文出处、掌握度、作答历史），供前端生成 Markdown / PDF |
+| POST | /api/courses/{course_id}/files/batch | 批量导入课程本地资料（单文件 ≤20 MB，单次 ≤20 个 / 60 MB；单文件问题计入 `failed`，不阻断其他文件） |
+| GET | /api/profile/documents | 已导入资料列表（正文预览、摘要、分析引擎与关联画像事实） |
+| POST | /api/profile/documents | 从本地资料抽取正文并分析（PDF / DOCX / PPTX / TXT / MD / CSV）；生成待确认事实 |
+| POST | /api/profile/documents/{doc_id}/reanalyze | 用当前模型配置重新分析单份资料（无 Key 时本地规则） |
+| POST | /api/profile/reanalyze | 重新分析当前用户全部已导入资料 |
+| DELETE | /api/profile/documents/{doc_id} | 删除资料并清理其关联画像事实 |
+| POST | /api/homeworks/import/preview | 解析 1~20 个 JSON / CSV / XLSX / XLS 作业文件，返回预览项与逐行错误 |
+| GET | /api/homeworks | 原有字段不变，新增 `subjects`（我的课程 + 仅作业科目，用于筛选、概览与新增/导入） |
+
+> 完整接口以运行后的 `/docs`（OpenAPI）为准。`POST /api/homeworks/import` 保持兼容并支持可选 `priority`。
 
 ## 测试
 
@@ -184,8 +249,23 @@ python run.py                       # 另开一个终端
 python -m backend.tests.test_api
 ```
 
-当前 24 条用例全部通过，覆盖：注册/登录/鉴权、画像增改删、目标校验、
-路线生成与幂等、任务状态流转、成果评价、计划调整与版本递增、**越权访问与数据隔离**。
+接口冒烟 `test_api.py` 覆盖：注册/登录/鉴权、画像增改删、目标校验、路线生成与幂等、
+任务状态流转、成果评价、计划调整与版本递增、**越权访问与数据隔离**。
+
+本次新增/相关回归（除标注外使用隔离临时库，直接运行即可）：
+
+```bash
+python -m backend.tests.test_course_files_batch   # 课程资料批量导入
+python -m backend.tests.test_profile_docs         # AI 认知资料抽取 / 规则与 LLM mock / 重分析 / 删除
+python -m backend.tests.test_homework_import      # 科目同步 + 多文件导入预览/写入
+python -m backend.tests.test_revision             # 角色、偏好、旧导入接口兼容
+python -m backend.tests.test_learning_workflow
+python -m backend.tests.test_integrity_fixes
+```
+
+> 在受限 Windows 沙箱里，部分既有测试使用的 `tempfile.TemporaryDirectory()` 可能因 0700 目录权限报错
+> （与业务代码无关）；普通终端或把 `TEMP/TMP` 指向可写目录即可。需要服务的接口回归
+> `test_homeworks.py` / `test_new_features.py` / `test_task_categories.py` 仍按原方式先启动 `run.py`。
 
 ## AI 双引擎：规则引擎 + DeepSeek 大模型
 
@@ -204,7 +284,7 @@ answer_question(...)       # AI 助手自由问答（新增）
 **接入 DeepSeek（实时模式）**：只需在 `backend/.env` 里写一行 `DEEPSEEK_API_KEY=你的密钥` 并重启，
 无需改任何代码。密钥从 `backend/.env.example` 复制而来，到 DeepSeek 开放平台注册并创建 API Key：
 <https://platform.deepseek.com>（支持手机号/微信登录，新用户有免费额度，课程演示足够）。
-默认模型为 `deepseek-v4-flash`，可选配 `DEEPSEEK_MODEL`（如 `deepseek-v4-pro`）。
+默认模型为 `deepseek-flash`，可选配 `DEEPSEEK_MODEL`（如 `deepseek-v4-pro`）。
 注意：旧的 `deepseek-chat` / `deepseek-reasoner` 官方已标注 2026-07 弃用，不建议新项目使用。
 
 **降级设计**：大模型只负责"内容与判断"，规则引擎负责"结构与合法性"。模型输出会经过
@@ -214,11 +294,13 @@ answer_question(...)       # AI 助手自由问答（新增）
 
 ## 已知边界（写文档时要如实写）
 
-1. 文件上传只登记文件名与摘要，**没有做真实的 PDF / DOCX 文本抽取**。
+1. **我的课程 → 本地资料**只保存原文件，不做自动文本抽取；**AI 认知中心**上传的资料会真实抽取正文
+   （PDF / DOCX / PPTX / TXT / MD / CSV），扫描版 PDF 需先做 OCR。任务成果提交仍只存文本与文件名。
 2. 未配置 Key 时为规则引擎，输出确定性但不懂语义；配 Key 后为 DeepSeek 大模型，需联网且消耗额度。
+   AI 认知中心在未配置 Key 时只从原文抽取明确写出的字段，并明确提示「本地规则」；不会编造经历或技能。
 3. 数据库为 SQLite，单文件、无并发压力设计；换 PostgreSQL 需改 `db.py` 一行连接串。
 4. 无刷新令牌，JWT 有效期 7 天，过期需重新登录。
-5. 未接入对象存储，成果只存文本说明。
+5. 未接入对象存储，成果只存文本说明；AI 认知中心上传的资料与正文也未纳入 `/api/backup` 备份范围。
 
 ## 下一步
 

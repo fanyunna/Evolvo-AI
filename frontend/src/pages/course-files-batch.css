@@ -1,0 +1,2 @@
+/* 本地资料批量导入：仅补充进度/失败汇总的换行，沿用现有页面配色与布局。 */
+.course-files .course-files-status { overflow-wrap: anywhere; }
