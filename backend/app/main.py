@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .api import router
 from . import course_study
+from . import course_notes  # register multimodal course notes routes
 from . import word_study
 from . import wordbooks
 from . import revision

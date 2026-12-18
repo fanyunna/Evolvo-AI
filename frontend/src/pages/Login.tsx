@@ -91,7 +91,7 @@ export default function Login({ onDone }: { onDone: () => void | Promise<void> }
               知
             </div>
             <div className="brand-text">
-              <strong style={{ fontSize: 16 }}>知伴</strong>
+              <strong style={{ fontSize: 16 }}>知了计划</strong>
               <span>Evolve AI · 全科目学伴</span>
             </div>
           </div>

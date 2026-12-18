@@ -32,7 +32,7 @@ export default function PlanTabs({
         <span>02</span>
         <div>
           <b>路线与调整</b>
-          <small>看路线、锁定任务、预览并恢复版本</small>
+          <small>看路线、锁定任务、预览调整并只读查看调整记录</small>
         </div>
       </button>
     </div>

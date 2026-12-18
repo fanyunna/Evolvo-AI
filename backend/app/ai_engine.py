@@ -569,7 +569,7 @@ def rule_answer_question(question: str, context: dict, history: list[dict] | Non
         return f"当前目标「{goal['title'][:30]}」的可行性约 {feasibility}%，截止日期 {deadline}。可以先缩小范围，再拆成阶段任务。"
 
     if re.search(r"计划调整|重新规划|调整计划|顺延|压缩", normalized):
-        return "去「学习计划 → 路线与调整」打开计划调整中心：先选动作看预览，确认后才会修改，并保留旧版本快照。"
+        return "去「学习计划 → 路线与调整」打开计划调整中心：先选动作看预览，确认后才向前调整并记录本次变更，不提供旧版本回退。"
 
     if re.search(r"评分|评价|分数", normalized):
         if evaluated:

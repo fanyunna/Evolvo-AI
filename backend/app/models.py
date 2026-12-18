@@ -126,7 +126,7 @@ class PlanAdjustment(Base):
     from_version = Column(Integer, nullable=False)
     to_version = Column(Integer, nullable=False)
     items = Column(JSON, default=list)
-    # 调整前快照：支持预览后的版本恢复，不覆盖真实执行记录。
+    # 历史兼容字段：计划只向前调整，不再保存可回退快照，也不提供恢复旧版本功能。
     snapshot = Column(JSON, default=dict)
     created_at = Column(Date, default=date.today, nullable=False)
 
@@ -277,6 +277,20 @@ class CourseSpace(Base):
     progress = Column(Text, default="", nullable=False)
     questions = Column(Text, default="", nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CourseNote(Base):
+    """我的课程 · 多模态学习笔记：知识点/做题笔记 + 文字感悟 + 自己的复习图片。"""
+    __tablename__ = "course_notes"
+
+    id = Column(Integer, primary_key=True)
+    course_id = Column(Integer, ForeignKey("course_spaces.id"), nullable=False, index=True)
+    practice_id = Column(Integer, ForeignKey("course_practices.id"), nullable=True, index=True)  # 空=通用知识点笔记，非空=某道题的做题/错题笔记
+    title = Column(String(160), default="", nullable=False)
+    content = Column(Text, default="", nullable=False)
+    images = Column(JSON, default=list, nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 class LearningTurn(Base):
     __tablename__ = "learning_turns"

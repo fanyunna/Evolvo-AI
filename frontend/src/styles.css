@@ -1105,7 +1105,7 @@ a{color:var(--violet);text-decoration:none}
 .course-file-row > div:last-child { flex-shrink: 0; }
 @media(max-width:700px) { .course-file-row { align-items: flex-start; flex-direction: column; } }
 
-/* 知伴中性色界面 */
+/* 知了计划中性色界面 */
 :root {
  --violet:#242424; --violet-2:#444; --violet-soft:#f1f1f1;
  --bg:#fafafa; --bg-2:#f5f5f5; --surface:#fff; --line:#e8e8e8;

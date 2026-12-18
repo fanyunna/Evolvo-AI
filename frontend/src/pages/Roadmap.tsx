@@ -22,7 +22,6 @@ export default function RoadmapPage({ me, goals, activeId, go, reload }: PagePro
   const [collapsed, setCollapsed] = useState<Record<number, boolean>>({})
   const [adjusting, setAdjusting] = useState(false)
   const [history, setHistory] = useState(false)
-  const [restoring, setRestoring] = useState<number | null>(null)
   const [locking, setLocking] = useState<number | null>(null)
 
   const load = async () => {
@@ -78,23 +77,6 @@ export default function RoadmapPage({ me, goals, activeId, go, reload }: PagePro
     }
   }
 
-  const restoreVersion = async (version: number) => {
-    if (!activeId) return
-    if (!window.confirm(`恢复到 v${version}？\n只会恢复计划结构与日期，已完成的任务状态和成果不会撤销。`)) return
-    setRestoring(version)
-    try {
-      await api.restorePlan(activeId, version)
-      await load()
-      await reload()
-      setHistory(false)
-      toast(`已恢复到 v${version}，并保存为新的计划版本`)
-    } catch (error) {
-      toast(error instanceof ApiError ? error.detail : '恢复失败')
-    } finally {
-      setRestoring(null)
-    }
-  }
-
   return (
     <div className="wrap plan-workspace-page">
       <PlanTabs active="plan" onChange={(tab) => go(tab === 'clarify' ? 'goals' : 'roadmap')} />
@@ -131,7 +113,7 @@ export default function RoadmapPage({ me, goals, activeId, go, reload }: PagePro
             <div className="plan-head-actions">
               <button className="btn btn-ghost" onClick={() => setHistory(true)}>
                 <Icon name="layers" />
-                版本记录
+                调整记录
               </button>
               <button className="btn btn-primary" onClick={() => setAdjusting((value) => !value)}>
                 <Icon name="refresh" />
@@ -269,8 +251,8 @@ export default function RoadmapPage({ me, goals, activeId, go, reload }: PagePro
 
       {history && plan && (
         <Modal
-          title="计划版本记录"
-          subtitle={`当前版本 v${plan.version} · 恢复只改计划结构与日期，不撤销已完成进度`}
+          title="计划调整记录"
+          subtitle={`当前计划 v${plan.version} · 仅记录历史调整，计划只向前调整、不提供旧版本回退`}
           onClose={() => setHistory(false)}
           footer={<button className="btn btn-ghost" onClick={() => setHistory(false)}>关闭</button>}
         >
@@ -283,17 +265,7 @@ export default function RoadmapPage({ me, goals, activeId, go, reload }: PagePro
                     <small>{fmtDate(item.at)}</small>
                     <p>{item.items.join('；') || '计划调整'}</p>
                   </div>
-                  {item.restorable ? (
-                    <button
-                      className="btn btn-sm btn-ghost"
-                      disabled={restoring !== null}
-                      onClick={() => void restoreVersion(item.from)}
-                    >
-                      {restoring === item.from ? '恢复中…' : `恢复到 v${item.from}`}
-                    </button>
-                  ) : (
-                    <span className="tag plain">无快照</span>
-                  )}
+                  <span className="tag plain">只读记录</span>
                 </div>
               ))}
             </div>
@@ -399,7 +371,7 @@ function AdjustmentCenter({
         <div>
           <span className="study-kicker">ADJUSTMENT CENTER · 计划调整中心</span>
           <h2>先选动作，再看影响，最后确认</h2>
-          <p>预览阶段不会修改计划。已完成任务和锁定任务始终保留，应用前会保存当前版本快照。</p>
+          <p>预览阶段不会修改计划。已完成任务和锁定任务始终保留；确认后只向前调整并记录本次变更，不提供回退旧版本。</p>
         </div>
         <button className="btn btn-sm btn-ghost" onClick={onClose}>收起</button>
       </div>

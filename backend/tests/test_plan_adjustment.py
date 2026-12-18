@@ -1,4 +1,4 @@
-"""计划调整回归：目标澄清、预览差异、锁定保护、应用与版本恢复。"""
+"""计划调整回归：目标澄清、预览差异、锁定保护、应用、只读调整记录（不支持回退）。"""
 import os
 import pathlib
 import tempfile
@@ -19,7 +19,6 @@ from backend.app.api import (
     get_plan,
     patch_task,
     preview_plan_adjustment,
-    restore_plan_version,
 )
 
 Base.metadata.create_all(engine)
@@ -87,15 +86,15 @@ with SessionLocal() as db:
     assert after_tasks[done_task["id"]]["status"] == "done"
 
     history = get_plan(goal["id"], user, db)["history"]
-    assert history[0]["from"] == 1 and history[0]["restorable"] is True
+    assert history[0]["from"] == 1 and history[0]["to"] == 2
+    assert "restorable" not in history[0]
+    from backend.app.models import PlanAdjustment
+    stored_adjustment = db.query(PlanAdjustment).order_by(PlanAdjustment.id.desc()).first()
+    assert stored_adjustment is not None and not stored_adjustment.snapshot
 
-    restored = restore_plan_version(goal["id"], 1, user, db)
-    assert restored["version"] == 3
-    restored_tasks = {task["id"]: task for milestone in restored["milestones"] for task in milestone["tasks"]}
-    assert restored_tasks[movable_task["id"]]["due"] == before["milestones"][0]["tasks"][1]["due"]
-    assert restored_tasks[done_task["id"]]["status"] == "done"
-    assert restored_tasks[locked_task["id"]]["locked"] is True
+    # 计划只向前调整：不再提供恢复旧版本接口，历史记录仅可读回看。
+    assert not hasattr(__import__("backend.app.api", fromlist=["api"]), "restore_plan_version")
 
 engine.dispose()
 temporary.cleanup()
-print("PASS goal clarification, preview-only diff, locked/done protection, stale version guard, apply and version restore")
+print("PASS goal clarification, preview-only diff, locked/done protection, stale version guard, apply and read-only adjustment history")

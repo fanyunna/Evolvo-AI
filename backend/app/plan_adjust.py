@@ -1,10 +1,10 @@
-"""可预览、可锁定、可恢复的学习计划调整引擎。
+"""可预览、可锁定的学习计划调整引擎。
 
 核心原则：
-1. 调整只作用于计划结构与未完成待办；
+1. 调整只作用于计划结构与未完成待办，计划只向前调整、不提供版本回退；
 2. 已完成任务和用户锁定任务自动保护；
-3. 预览阶段只计算、不写库；
-4. 应用前保存调整前快照，支持恢复旧版本且不撤销真实完成记录。
+3. 预览阶段只计算、不写库，确认后才应用；
+4. 应用前用内存快照计算差异，任务状态与真实完成记录始终保留。
 """
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def _date(value: date | str) -> date:
 
 
 def snapshot_plan(plan: Plan) -> dict:
-    """把当前计划转成可 JSON 存储的快照。"""
+    """把计划转成内存中的可计算快照（用于预览与差异计算，不作为回退版本保存）。"""
     return {
         "version": plan.version,
         "milestones": [
@@ -264,7 +264,7 @@ def apply_snapshot_to_plan(
     preserve_status: bool = True,
     delete_missing: bool = False,
 ) -> None:
-    """把快照写回 ORM。保留当前任务状态，只恢复计划结构与任务属性。"""
+    """把预览确认后的计划结构写回 ORM，保留任务完成状态与锁定状态；不用于回退旧版本。"""
     milestones_by_id = {milestone.id: milestone for milestone in plan.milestones}
     keep_task_ids: set[int] = set()
 

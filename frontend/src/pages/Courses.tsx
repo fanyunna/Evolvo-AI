@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { getToken } from '../lib/api'
 import { readCourseResponse } from '../lib/courseResponse'
 import CourseFiles from './CourseFiles'
+import CourseNotes from './CourseNotes'
 import CourseStudy from './CourseStudy'
 import CourseTutor from './CourseTutor'
 import LearningDesk from './LearningDesk'
@@ -16,13 +17,14 @@ interface Course {
   questions: string
 }
 
-type WorkspaceTab = 'files' | 'study' | 'records'
+type WorkspaceTab = 'files' | 'notes' | 'study' | 'records'
 
 const empty = { name: '', materials: '', progress: '', questions: '' }
 const TABS: { id: WorkspaceTab; step: string; label: string; desc: string }[] = [
   { id: 'files', step: '01', label: '资料库', desc: '导入课件、文档与图片' },
-  { id: 'study', step: '02', label: '期末复习', desc: '资料问答 · 批量出题 · 错题变式' },
-  { id: 'records', step: '03', label: '学习记录', desc: '证据 · 错题 · 七天排程' },
+  { id: 'notes', step: '02', label: '笔记感悟', desc: '知识点配图 · 笔记与 AI 识图' },
+  { id: 'study', step: '03', label: '期末复习', desc: '资料问答 · 批量出题 · 错题变式' },
+  { id: 'records', step: '04', label: '学习记录', desc: '证据 · 错题 · 七天排程' },
 ]
 
 const draftOf = (course: Course) => ({
@@ -126,11 +128,12 @@ export default function CoursesPage() {
         <div className="course-hero-copy">
           <span className="courses-eyebrow">COURSE WORKSPACE · 核心学习闭环</span>
           <h1>我的课程</h1>
-          <p>上传课程资料，生成有原文依据的期末复习题；答错自动加入同考点变式题和复习安排。</p>
+          <p>上传课程资料、记录图文笔记与感悟，生成有原文依据的期末复习题；答错自动加入同考点变式题和复习安排。</p>
           <div className="course-hero-flow" aria-label="课程学习流程">
             <span><b>01</b> 导入资料</span><i>→</i>
-            <span><b>02</b> 生成复习题</span><i>→</i>
-            <span><b>03</b> 错题变式与复习</span>
+            <span><b>02</b> 图文笔记</span><i>→</i>
+            <span><b>03</b> 生成复习题</span><i>→</i>
+            <span><b>04</b> 错题变式与复习</span>
           </div>
         </div>
         <div className="courses-count">
@@ -205,7 +208,7 @@ export default function CoursesPage() {
               </form>
               <div className="course-create-perks">
                 <div><b>有据问答</b><span>回答可定位到原文文件与页码</span></div>
-                <div><b>诊断练习</b><span>自动出题并二次核对原文依据</span></div>
+                <div><b>图文笔记</b><span>上传自己的图片，写笔记感悟并可 AI 识图</span></div>
                 <div><b>复习排程</b><span>错题与低信心作答自动安排重练</span></div>
               </div>
             </section>
@@ -217,7 +220,7 @@ export default function CoursesPage() {
                   <div>
                     <span className="course-active-tag">当前课程</span>
                     <h2>{draft.name || '未命名课程'}</h2>
-                    <p>主流程收成三步：导入资料 → 生成期末复习题 → 记录薄弱点并安排复习。</p>
+                    <p>四步工作台：导入资料 → 记录图文笔记 → 生成期末复习题 → 复盘学习记录。</p>
                   </div>
                 </div>
                 <div className="course-workbench-actions">
@@ -268,6 +271,7 @@ export default function CoursesPage() {
 
               <section className="course-workspace-panel" role="tabpanel">
                 {tab === 'files' && <CourseFiles key={'files-' + selected} courseId={selected} />}
+                {tab === 'notes' && <CourseNotes key={'notes-' + selected} courseId={selected} />}
                 {tab === 'study' && <CourseStudy key={'study-' + selected} courseId={selected} />}
                 {tab === 'records' && <LearningDesk key={'records-' + selected} courseId={selected} />}
               </section>

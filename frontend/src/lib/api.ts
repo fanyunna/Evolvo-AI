@@ -134,9 +134,6 @@ export const api = {
       method: 'POST', body: body({ keys, expected_version: expectedVersion }),
     }),
 
-  restorePlan: (goalId: number, version: number) =>
-    request<Plan>(`/goals/${goalId}/plan/restore/${version}`, { method: 'POST' }),
-
   patchTask: (taskId: number, patch: { status?: Task['status']; category?: string; locked?: boolean }) =>
     request<Task>(`/tasks/${taskId}`, { method: 'PATCH', body: body(patch) }),
 

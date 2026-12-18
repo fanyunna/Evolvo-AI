@@ -3,6 +3,7 @@ import { Hint, Modal, Skeleton, fmtDate, toast, todayISO } from '../components/u
 import Icon from '../components/Icon'
 import { getToken } from '../lib/api'
 import { revisionRequest } from './RevisionPanels'
+import PracticeNoteModal, { PracticeNoteThumbs, type PracticeNoteData } from './PracticeNote'
 
 interface Source {
   id: number
@@ -25,6 +26,7 @@ interface Practice {
   wrong_count?: number
   ever_wrong?: boolean
   history?: (Result & { date: string })[]
+  note?: PracticeNoteData | null
 }
 
 interface Result {
@@ -35,6 +37,8 @@ interface Result {
   due: string
   used_hint?: boolean
   confidence?: number
+  choice?: number
+  seconds?: number
 }
 
 interface ExportItem {
@@ -51,6 +55,7 @@ interface ExportItem {
   variant_of: number | null
   due_today: boolean
   history: (Result & { date: string })[]
+  note?: PracticeNoteData | null
 }
 interface ExportData {
   course_name: string
@@ -86,14 +91,69 @@ function buildPracticeMarkdown(data: ExportData, scopeLabel: string): string {
       })
       lines.push('')
     }
+    const noteContent = item.note?.content?.trim()
+    const noteImages = item.note?.images ?? []
+    if (noteContent || noteImages.length) {
+      lines.push('**我的做题笔记 / 错因与感悟：**', '')
+      if (noteContent) lines.push(noteContent, '')
+      noteImages.forEach((image) => {
+        const dataUrl = item.note?.imageData?.[image.id]
+        const name = (image.filename || '做题图片').replace(/[[\]]/g, '')
+        if (dataUrl) lines.push(`![${name}](${dataUrl})`, '')
+        else lines.push(`- 图片：${name}`, '')
+      })
+      lines.push('')
+    }
     if (item.history?.length) {
-      lines.push('<details><summary>作答历史</summary>', '')
-      item.history.forEach((h) => lines.push(`- ${h.date.slice(0, 10)} · ${h.correct ? '答对' : '答错'} · ${h.diagnosis || ''} · 下次 ${fmtDate(h.due)}`))
+      lines.push('<details><summary>错题与作答记录</summary>', '')
+      item.history.forEach((h) => {
+        const parts = [
+          h.date.slice(0, 10),
+          h.correct ? '答对' : '答错',
+          typeof h.choice === 'number' ? `我的选择 ${LETTERS[h.choice]}` : '',
+          `正确答案 ${LETTERS[h.answer]}`,
+          h.used_hint ? '参考了提示' : '',
+          h.diagnosis || '',
+          `下次 ${fmtDate(h.due)}`,
+        ].filter(Boolean)
+        lines.push(`- ${parts.join(' · ')}`)
+      })
       lines.push('', '</details>', '')
     }
     lines.push('---', '')
   })
   return lines.join('\n')
+}
+
+async function fetchNoteImageDataUrl(courseId: number, noteId: number, imageId: string): Promise<string> {
+  const response = await fetch(`/api/courses/${courseId}/notes/${noteId}/images/${imageId}`, {
+    headers: { Authorization: 'Bearer ' + getToken() },
+  })
+  if (!response.ok) throw new Error('图片读取失败')
+  const blob = await response.blob()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('图片读取失败'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+async function enrichExportImages(courseId: number, data: ExportData): Promise<ExportData> {
+  const items = await Promise.all(data.items.map(async (item) => {
+    const note = item.note
+    if (!note || !note.images?.length) return item
+    const imageData: Record<string, string> = {}
+    await Promise.all(note.images.map(async (image) => {
+      try {
+        imageData[image.id] = await fetchNoteImageDataUrl(courseId, note.id, image.id)
+      } catch {
+        // 单张图片读取失败不阻断整体导出，导出内容会保留图片文件名。
+      }
+    }))
+    return { ...item, note: { ...note, imageData } }
+  }))
+  return { ...data, items }
 }
 
 function downloadFile(filename: string, content: string, mime: string) {
@@ -124,9 +184,27 @@ function openPrintPage(data: ExportData, scopeLabel: string) {
       ? `<div class="src"><b>原文出处</b>${item.sources.map((s) => `<div>${esc(s.filename || '资料')} · ${esc(s.location || '')}${s.page ? ' ' + s.page : ''}${s.text ? '<br><span>' + esc(s.text.replace(/\s+/g, ' ').slice(0, 180)) + '</span>' : ''}</div>`).join('')}</div>`
       : ''
     const history = item.history?.length
-      ? `<div class="hist"><b>作答历史</b>${item.history.map((h) => `<div>${esc(h.date.slice(0, 10))} · ${h.correct ? '答对' : '答错'} · ${esc(h.diagnosis || '')}</div>`).join('')}</div>`
+      ? `<div class="hist"><b>错题与作答记录</b>${item.history.map((h) => {
+          const parts = [
+            h.date.slice(0, 10), h.correct ? '答对' : '答错',
+            typeof h.choice === 'number' ? `我的选择 ${LETTERS[h.choice]}` : '',
+            `正确答案 ${LETTERS[h.answer]}`, h.used_hint ? '参考了提示' : '',
+            h.diagnosis || '', `下次 ${fmtDate(h.due)}`,
+          ].filter(Boolean)
+          return `<div>${esc(parts.join(' · '))}</div>`
+        }).join('')}</div>`
       : ''
-    return `<article class="card"><div class="meta">${index + 1}. ${esc(item.question)}<span class="flags">${esc(flags.join(' · '))}　下次复习 ${esc(fmtDate(item.due))}${item.due_today ? '（今日到期）' : ''}</span></div><ol class="opts">${options}</ol><p class="answer"><b>正确答案：${LETTERS[item.correct]}. ${esc(item.answer)}</b></p><p class="exp"><b>解析：</b>${esc(item.explanation)}</p>${sources}${history}</article>`
+    const noteContent = item.note?.content || ''
+    const noteImages = (item.note?.images ?? []).map((image) => {
+      const src = item.note?.imageData?.[image.id]
+      return src
+        ? `<figure><img src="${src}" alt="${esc(image.filename)}" /><figcaption>${esc(image.filename)}</figcaption></figure>`
+        : `<div>图片：${esc(image.filename)}</div>`
+    }).join('')
+    const note = noteContent.trim() || noteImages
+      ? `<div class="note"><b>我的做题笔记 / 错因与感悟</b>${noteContent.trim() ? `<p>${esc(noteContent)}</p>` : ''}${noteImages}</div>`
+      : ''
+    return `<article class="card"><div class="meta">${index + 1}. ${esc(item.question)}<span class="flags">${esc(flags.join(' · '))}　下次复习 ${esc(fmtDate(item.due))}${item.due_today ? '（今日到期）' : ''}</span></div><ol class="opts">${options}</ol><p class="answer"><b>正确答案：${LETTERS[item.correct]}. ${esc(item.answer)}</b></p><p class="exp"><b>解析：</b>${esc(item.explanation)}</p>${sources}${note}${history}</article>`
   }).join('')
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(data.course_name)} · 复习题库（${esc(scopeLabel)}）</title><style>
     @page{size:A4;margin:16mm}body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#1f2733;line-height:1.6;margin:0}
@@ -137,6 +215,10 @@ function openPrintPage(data: ExportData, scopeLabel: string) {
     .answer,.exp{margin:4px 0;font-size:13px}.exp{color:#444}
     .src,.hist{margin-top:8px;padding:8px 10px;background:#f6f8fa;border-radius:6px;font-size:11px;color:#555}
     .src b,.hist b{display:block;color:#2f7d6e;margin-bottom:3px}.src div,.hist div{margin:2px 0}.src span{color:#889}
+    .note{margin-top:8px;padding:8px 10px;background:#fffaf2;border:1px solid #f0e2c8;border-radius:6px;font-size:12px;color:#444}
+    .note b{display:block;color:#9a6b1f;margin-bottom:3px}.note p{margin:0 0 6px;white-space:pre-wrap}
+    .note figure{margin:6px 0;break-inside:avoid;page-break-inside:avoid}.note img{max-width:100%;max-height:260px;border-radius:4px;border:1px solid #e5e0d5}
+    .note figcaption{font-size:10px;color:#888}
     .no-print{position:fixed;top:10px;right:10px}@media print{.no-print{display:none}}
   </style></head><body><button class="no-print" onclick="window.print()">打印 / 另存为 PDF</button><h1>${esc(data.course_name)} · 复习题库（${esc(scopeLabel)}）</h1><h2 class="sub">共 ${data.total} 题　导出时间 ${esc(new Date().toLocaleString('zh-CN'))}　下次复习日期由系统按掌握度安排</h2>${cards}</body></html>`
   const win = window.open('', '_blank')
@@ -283,6 +365,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
   const [message, setMessage] = useState('')
   const [exportScope, setExportScope] = useState<BankFilter>('all')
   const [exportBusy, setExportBusy] = useState<'md' | 'pdf' | null>(null)
+  const [noteEditor, setNoteEditor] = useState<Practice | null>(null)
   const root = '/courses/' + courseId
 
   const supportedFiles = useMemo(
@@ -382,7 +465,8 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
     setExportBusy(format)
     setMessage('')
     try {
-      const data = await revisionRequest(root + '/practice/export?scope=' + exportScope) as ExportData
+      const raw = await revisionRequest(root + '/practice/export?scope=' + exportScope) as ExportData
+      const data = await enrichExportImages(courseId, raw)
       const label = EXPORT_SCOPE_LABEL[exportScope]
       const stamp = new Date().toISOString().slice(0, 10)
       if (data.total === 0) {
@@ -670,7 +754,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
           </div>
 
           <div className="bank-export-bar">
-            <span className="bank-export-label"><Icon name="file" /> 导出题库</span>
+            <span className="bank-export-label"><Icon name="file" /> 导出题库 / 错题记录</span>
             <label className="bank-export-scope">
               范围
               <select value={exportScope} onChange={(event) => setExportScope(event.target.value as BankFilter)}>
@@ -686,7 +770,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
             <button className="btn btn-sm btn-ghost" disabled={exportBusy !== null} onClick={() => void exportBank('pdf')}>
               {exportBusy === 'pdf' ? '导出中…' : '导出 PDF'}
             </button>
-            <small>导出内容含答案、解析与原文出处</small>
+            <small>导出内容含答案、解析、原文出处与我的做题笔记（含图片）</small>
           </div>
           {message && <p role="status" className="inline-error">{message}</p>}
 
@@ -869,12 +953,31 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                     <h3>{practice.question}</h3>
                     {!!practice.history?.length && (
                       <details className="history-accordion">
-                        <summary>历史作答与诊断（{practice.history.length}）</summary>
-                        {practice.history.map((attempt, attemptIndex) => (
-                          <p key={attemptIndex}>
-                            {attempt.date.slice(0, 10)} · {attempt.correct ? '答对' : '答错'} · {attempt.diagnosis} · 下次 {fmtDate(attempt.due)}
-                          </p>
-                        ))}
+                        <summary>
+                          错题与作答记录（作答 {practice.history.length} 次{practice.wrong_count ? ` · 答错 ${practice.wrong_count} 次` : ''}）
+                        </summary>
+                        <div className="practice-history-list">
+                          {practice.history.map((attempt, attemptIndex) => {
+                            const parts = [
+                              attempt.date.slice(0, 10),
+                              attempt.correct ? '答对' : '答错',
+                              typeof attempt.choice === 'number' ? `我的选择 ${LETTERS[attempt.choice]}` : '',
+                              typeof attempt.answer === 'number' ? `正确答案 ${LETTERS[attempt.answer]}` : '',
+                              attempt.used_hint ? '参考了提示' : '',
+                              attempt.confidence ? `信心 ${attempt.confidence}/3` : '',
+                              attempt.diagnosis || '',
+                              `下次 ${fmtDate(attempt.due)}`,
+                            ].filter(Boolean)
+                            return (
+                              <p
+                                key={attemptIndex}
+                                className={`practice-history-item${attempt.correct ? '' : ' wrong'}`}
+                              >
+                                {parts.join(' · ')}
+                              </p>
+                            )
+                          })}
+                        </div>
                       </details>
                     )}
                     <fieldset disabled={busyAction !== null || !!result}>
@@ -919,6 +1022,24 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                       </label>
                     </div>
                     <Sources sources={practice.sources} courseId={courseId} />
+                    {practice.note ? (
+                      <div className="practice-note">
+                        <div className="practice-note-head">
+                          <b>我的做题笔记{practice.note.images?.length ? ` · ${practice.note.images.length} 张图片` : ''}</b>
+                          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setNoteEditor(practice)}>
+                            编辑笔记
+                          </button>
+                        </div>
+                        {practice.note.content && <p>{practice.note.content}</p>}
+                        <PracticeNoteThumbs courseId={courseId} note={practice.note} />
+                      </div>
+                    ) : (
+                      <div className="practice-note-bar">
+                        <button type="button" className="btn btn-sm btn-ghost" onClick={() => setNoteEditor(practice)}>
+                          <Icon name="layers" /> 写做题笔记 / 记错因
+                        </button>
+                      </div>
+                    )}
                     {!result ? (
                       <div className={`practice-pending${chosen !== undefined ? ' picked' : ''}`}>
                         {chosen !== undefined ? '已选好答案，提交后统一诊断并安排复习' : '选择答案后，在下方统一提交'}
@@ -978,6 +1099,16 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
           onClose={() => setResultModal(null)}
           footer={
             <>
+              <button
+                className="btn btn-ghost"
+                onClick={() => {
+                  const current = practices.find((item) => item.id === resultModal.practice.id) ?? resultModal.practice
+                  setResultModal(null)
+                  setNoteEditor(current)
+                }}
+              >
+                {resultModal.practice.note ? '编辑做题笔记' : '写做题笔记'}
+              </button>
               <button className="btn btn-ghost" onClick={() => setResultModal(null)}>关闭</button>
               {(!resultModal.result.correct || resultModal.result.used_hint) && (
                 practices.some((item) => item.variant_of === resultModal.practice.id) ? (
@@ -1004,6 +1135,22 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
             </div>
           </div>
         </Modal>
+      )}
+
+      {noteEditor && (
+        <PracticeNoteModal
+          key={noteEditor.id}
+          courseId={courseId}
+          practiceId={noteEditor.id}
+          question={noteEditor.question}
+          note={noteEditor.note ?? null}
+          onClose={() => setNoteEditor(null)}
+          onSaved={(saved) => {
+            setPractices((previous) => previous.map((item) => (
+              item.id === noteEditor.id ? { ...item, note: saved } : item
+            )))
+          }}
+        />
       )}
     </section>
   )

@@ -159,7 +159,6 @@ export interface PlanHistory {
   to: number
   items: string[]
   at: string
-  restorable?: boolean
 }
 
 export interface Plan {

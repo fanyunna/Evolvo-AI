@@ -1,0 +1,105 @@
+/* 我的课程 · 多模态知识点笔记 */
+.course-notes { display: grid; gap: 16px; }
+.cn-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 14px; flex-wrap: wrap; }
+.cn-head h2 { font-size: 19px; margin: 2px 0 4px; }
+.cn-head p { font-size: 11.5px; color: var(--ink-2); line-height: 1.65; max-width: 660px; margin: 0; }
+.cn-stat { text-align: right; flex: none; }
+.cn-stat b { display: block; font-size: 23px; line-height: 1.1; color: var(--violet); }
+.cn-stat span { display: block; font-size: 9.5px; color: var(--ink-3); margin-top: 2px; }
+
+.cn-composer {
+  border: 1px solid var(--line); border-radius: 14px; background: var(--bg-2);
+  padding: 16px; display: grid; gap: 11px;
+}
+.cn-composer-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.cn-composer-head b { font-size: 13px; }
+.cn-hint { font-size: 10.5px; color: var(--ink-3); line-height: 1.5; }
+.cn-field { display: grid; gap: 5px; font-size: 11.5px; font-weight: 700; color: var(--ink-2); }
+.cn-field-label { display: block; font-size: 11.5px; font-weight: 700; color: var(--ink-2); margin-bottom: 6px; }
+.cn-input, .cn-textarea {
+  width: 100%; border: 1px solid var(--line); border-radius: 10px; background: var(--surface);
+  padding: 9px 12px; font: inherit; font-weight: 400; color: var(--ink); line-height: 1.6;
+}
+.cn-textarea { resize: vertical; min-height: 96px; }
+.cn-input:focus, .cn-textarea:focus {
+  outline: none; border-color: var(--violet); box-shadow: 0 0 0 3px var(--violet-soft);
+}
+.cn-upload-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cn-upload-btn {
+  display: inline-flex; align-items: center; gap: 7px; padding: 8px 13px; border-radius: 10px;
+  border: 1px dashed var(--violet); background: var(--surface); color: var(--violet);
+  font-size: 11.5px; font-weight: 700; cursor: pointer; transition: background .15s;
+}
+.cn-upload-btn:hover { background: var(--violet-soft); }
+.cn-upload-btn.disabled { opacity: .55; pointer-events: none; }
+.cn-upload-btn svg { width: 14px; height: 14px; }
+.cn-upload-btn input { display: none; }
+
+.cn-pending-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.cn-pending-item {
+  border: 1px solid var(--line); border-radius: 12px; background: var(--surface);
+  padding: 8px; display: grid; gap: 6px; align-content: start;
+}
+.cn-pending-item img { width: 100%; height: 96px; object-fit: cover; border-radius: 8px; background: var(--bg-2); }
+.cn-pending-meta span { display: block; font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cn-pending-meta small { font-size: 10px; color: var(--ink-3); }
+.cn-pending-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+
+.cn-composer-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.cn-status {
+  margin: 0; padding: 8px 11px; border-radius: 9px; background: var(--violet-soft);
+  color: var(--violet); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere;
+}
+
+.cn-empty {
+  display: flex; align-items: center; gap: 14px; padding: 22px; border: 1px dashed var(--line);
+  border-radius: 14px; background: var(--bg-2);
+}
+.cn-empty-icon {
+  width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center;
+  background: var(--surface); border: 1px solid var(--line); color: var(--violet); flex: none;
+}
+.cn-empty-icon svg { width: 18px; height: 18px; }
+.cn-empty b { font-size: 13px; }
+.cn-empty p { margin: 4px 0 0; font-size: 11.5px; color: var(--ink-2); line-height: 1.65; }
+
+.cn-list { display: grid; gap: 12px; }
+.cn-card {
+  border: 1px solid var(--line); border-radius: 14px; background: var(--surface);
+  padding: 15px 16px; box-shadow: var(--sh-1);
+}
+.cn-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+.cn-card-head h3 { margin: 0 0 3px; font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
+.cn-meta { font-size: 10.5px; color: var(--ink-3); }
+.cn-card-actions { display: flex; gap: 5px; flex: none; }
+.cn-content {
+  white-space: pre-wrap; font-size: 12px; line-height: 1.75; color: var(--ink-2);
+  margin: 10px 0 0; overflow-wrap: anywhere;
+}
+.cn-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; margin-top: 12px; }
+
+.note-image { margin: 0; display: grid; gap: 4px; min-width: 0; }
+.note-image button {
+  padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden;
+  background: var(--bg-2); cursor: zoom-in; aspect-ratio: 4 / 3; display: block; width: 100%;
+}
+.note-image img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.note-image figcaption { font-size: 10px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.note-image-loading, .note-image-fail {
+  display: grid; place-items: center; min-height: 96px; border-radius: 10px;
+  border: 1px dashed var(--line); background: var(--bg-2); font-size: 10.5px; color: var(--ink-3);
+  text-align: center; padding: 6px;
+}
+
+.cn-edit-grid { display: grid; gap: 12px; }
+.cn-edit-images { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+.cn-edit-image { display: grid; gap: 5px; align-content: start; }
+.cn-edit-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; width: 100%; }
+
+@media (max-width: 700px) {
+  .cn-head { flex-direction: column; }
+  .cn-stat { text-align: left; }
+  .cn-pending-grid, .cn-images, .cn-edit-images { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cn-composer-actions { align-items: stretch; }
+  .cn-composer-actions .btn { width: 100%; }
+}

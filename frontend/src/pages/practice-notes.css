@@ -1,0 +1,37 @@
+/* 做题 / 错题记录：题目卡片里的做题笔记与编辑弹窗 */
+.practice-note {
+  margin-top: 10px; padding: 10px 12px; border: 1px solid var(--line);
+  border-radius: 11px; background: var(--bg-2);
+}
+.practice-note-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+.practice-note-head b { font-size: 11.5px; color: var(--ink-2); }
+.practice-note p {
+  margin: 0; white-space: pre-wrap; font-size: 11.5px; line-height: 1.7;
+  color: var(--ink-2); overflow-wrap: anywhere;
+}
+.practice-note-thumbs {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr));
+  gap: 8px; margin-top: 8px;
+}
+.practice-note-image button { aspect-ratio: 4 / 3; }
+.practice-note-bar { margin-top: 10px; display: flex; justify-content: flex-start; }
+.practice-note-bar .btn { display: inline-flex; align-items: center; gap: 6px; }
+.practice-note-bar .btn svg { width: 13px; height: 13px; }
+
+.pn-edit-grid { display: grid; gap: 12px; }
+.pn-question {
+  border: 1px solid var(--line); border-radius: 10px; background: var(--bg-2);
+  padding: 10px 12px;
+}
+.pn-question b { display: block; font-size: 10.5px; color: var(--ink-3); margin-bottom: 3px; font-weight: 700; }
+.pn-question p { margin: 0; font-size: 12px; line-height: 1.65; color: var(--ink-2); overflow-wrap: anywhere; }
+
+.practice-history-list { display: grid; gap: 4px; }
+.practice-history-item {
+  margin: 0; font-size: 11px; line-height: 1.6; color: var(--ink-2);
+  padding: 5px 8px; border-radius: 8px; background: var(--bg-2);
+}
+.practice-history-item.wrong { background: var(--coral-soft); color: var(--coral); }

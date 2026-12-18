@@ -1,27 +1,34 @@
-# 知伴（Evolve AI）· 大学生 AI 个人成长助手
+# 知了计划（Evolve AI）· 大学生 AI 个人成长助手
 
 《软件项目管理》课程项目 —— 前后端分离的可运行实现（v2）。
 
 原型（纯前端演示版）在 `../evolve-ai/`，本目录是接入数据库与真实接口的实现。
+
+## 2026-12-18 答辩反馈修订
+
+- **品牌统一**：产品主名称由“知伴”更新为 **知了计划**（代码层标识仍为 Evolve AI），首页、登录页、侧边栏、文档与构建产物同步更新；
+- **我的课程 · 多模态笔记（笔记感悟）**：新增 `course_notes` 表与「笔记感悟」标签页，复习知识点时可上传自己的 PNG/JPEG 图片（每篇最多 4 张、单张 ≤5 MB）、写笔记与感悟，支持编辑/移除图片；可点「AI 识图」调用支持图片输入的模型把图片整理为可编辑草稿（未配置模型或调用失败时给出友好提示，仍可手动记录）。相关接口：`GET/POST /api/courses/{course_id}/notes`、`PUT/DELETE /api/courses/{course_id}/notes/{note_id}`、`GET /api/courses/{course_id}/notes/{note_id}/images/{image_id}`、`POST /api/courses/{course_id}/notes/recognize`；删除课程或备份恢复同步处理笔记；
+- **做题笔记与错题记录**：`course_notes` 增加可空 `practice_id`，每道复习题可在做题卡片或结果弹窗写图文做题笔记（错因、思路、感悟、自己的图片，复用 AI 识图），接口 `GET/PUT/DELETE /api/courses/{course_id}/practice/{practice_id}/note`；题目列表返回笔记，错题与作答记录显示每次作答的我的选择、正确答案、信心、是否参考提示与下次复习日；题库 / 错题本导出（Markdown / PDF）一并包含做题笔记与图片；
+- **计划只向前调整**：移除“恢复到旧版本”接口与前端入口，不再保存可回退快照；计划调整记录改为只读的「调整记录」，不支持退回上一版本，强调制定计划是为了克服拖延、聚焦执行；锁定任务与已完成任务保护、调整预览、版本冲突校验保持不变。
 
 ## 2026-12-16 界面与逻辑更新
 
 - **视觉重做**：主界面改为暖纸色 + 墨绿/陶土色的编辑式学习工作台，去掉主流程中的紫色渐变与表情符号；
 - **我的课程工作台**：拆分为「资料库 / 问答与诊断 / 学习记录 / AI 辅导」四个标签页，新增骨架屏、提示气泡、原文出处手风琴与诊断结果弹窗；
 - **首页 AI 指挥台**：输入问题后直接调用 `/api/ai/chat`，显示回答与当前引擎；未配置 Key 时明确退回本地规则；
-- **登录页**：新增三张核心学习闭环轮播卡片，统一“知伴（Evolve AI）”品牌；
+- **登录页**：新增三张核心学习闭环轮播卡片，统一“知了计划（Evolve AI）”品牌；
 - **画像与积分口径**：目标分析与路线生成只读取已确认画像事实；成长分析与周报共用 `compute_points()`；
 - **默认模型**：更新为 DeepSeek 官方当前推荐的 `deepseek-flash`。
 
 ### 学习计划与期末复习升级（同日）
 
 - **目标澄清**：把「新建目标」改为 4 步澄清向导：想解决什么 → 当前基础 → 验收标准与时间 → 确认；回答写入目标分析并成为路线生成依据；
-- **计划调整中心**：调整前先生成预览，展示任务日期/时长变化、受保护任务和容量余量；支持锁定任务、已完成任务自动保护、确认后应用以及从版本记录恢复旧计划；
+- **计划调整中心**：调整前先生成预览，展示任务日期/时长变化、受保护任务和容量余量；支持锁定任务、已完成任务自动保护、确认后应用，以及只读查看计划调整记录（计划只向前调整，不提供旧版本回退）；
 - **期末复习题库**：支持选择多份课程资料一次生成 3–10 道复习题，逐题校验原文引文后入库；答错后可生成同考点变式题；
 - **批量作答与错题本**（2026-12-17）：复习题改为「全部选完后一次提交」，新增 `POST /api/courses/{course_id}/practice/answer-batch` 批量作答接口（逐题独立提交、部分成功，某题版本冲突不影响其他题）；生成的题全部进题库，答错的题自动进入「错题本」筛选，题库接口每题返回 `wrong_count` / `attempt_count` / `ever_wrong` 统计；
 - **题库 / 错题本导出**（2026-12-17）：复习题库支持按「全部 / 错题本 / 待复习 / 已掌握」范围一键导出。新增 `GET /api/courses/{course_id}/practice/export?scope=` 返回含正确答案、解析、原文出处、掌握度与作答历史的完整数据；前端可导出 **Markdown**（`.md` 文件直接下载）或 **PDF**（排版打印页另存为 PDF，零第三方依赖、中文友好）；
 - **进阶 RAG 检索**（2026-12-17）：课程资料问答从关键词检索升级为 Advanced RAG（`backend/app/rag.py`）——**切片缓存**（同一文件进程内只解析一次，删除时自动清理）、**Query 改写**（把问题扩展成多个检索式，缓解「汽车/车辆」同义漏检）、**多路召回**（多检索式合并打分）、**LLM 重排**（对候选片段按语义相关性重排，缓解固定取前 N 块漏检）。全程复用现有 DeepSeek、零新增依赖；任一增强步骤失败静默降级到基础检索；重排只筛选既有片段、不改 id，引用角标溯源硬校验保持不变。出题/复习集链路只用「缓存 + 基础检索」，避免多余 LLM 调用；
-- **导航与流程收口**：侧边栏合并为 8 个核心入口，「学习计划」内部统一承载“目标澄清 / 路线与调整”，「我的课程」收成“资料库 / 期末复习 / 学习记录”三步。
+- **导航与流程收口**：侧边栏合并为 8 个核心入口，「学习计划」内部统一承载“目标澄清 / 路线与调整”，「我的课程」收成“资料库 / 笔记感悟 / 期末复习 / 学习记录”四步。
 
 ### AI 对话历史与移动端（追加）
 
@@ -45,7 +52,7 @@
 |---|---|---|
 | 前端 | React 18 + TypeScript + Vite 5 | 手写 CSS 设计系统（变量 + 组件类），未引入 Tailwind |
 | 后端 | FastAPI + SQLAlchemy 2.0 | 自动生成 OpenAPI 文档 |
-| 数据库 | SQLite（可切 PostgreSQL） | 13 张表，外键 + 级联删除 |
+| 数据库 | SQLite（可切 PostgreSQL） | 27 张表，外键 + 级联删除 |
 | 鉴权 | JWT（PyJWT）+ PBKDF2 密码哈希 | 无第三方鉴权框架 |
 | AI | 双模式：规则引擎 + DeepSeek 大模型 | 默认规则引擎，配置 Key 后自动切换，失败降级 |
 
@@ -153,7 +160,7 @@ evolve-ai-app/
 │   ├── app/
 │   │   ├── main.py            FastAPI 入口、CORS、静态托管
 │   │   ├── api.py             全部路由与序列化
-│   │   ├── models.py          13 张表的 ORM 定义
+│   │   ├── models.py          27 张表的 ORM 定义
 │   │   ├── schemas.py         请求体校验
 │   │   ├── security.py        JWT + 密码哈希
 │   │   ├── ai_engine.py       规则引擎（四个函数）
@@ -168,7 +175,7 @@ evolve-ai-app/
         └── pages/             18 个页面（今日视图、作业分类、考试、周报、单词卡片、深色模式等）
 ```
 
-## 数据模型（13 张表）
+## 数据模型（27 张表）
 
 | 表 | 关键字段 | 说明 |
 |---|---|---|
@@ -176,8 +183,8 @@ evolve-ai-app/
 | user_profiles | school, major, grade, skills, interests, weekly_hours | 画像主体 |
 | profile_facts | key, value, source, confirmed | **画像事实：带来源与确认状态** |
 | goals | title, deadline, analysis, feasibility | 目标与可行性分析结果 |
-| plans | goal_id, version | 计划版本（重新规划时递增） |
-| plan_adjustments | from_version, to_version, items | **调整留痕** |
+| plans | goal_id, version | 计划版本（只向前调整，用于并发校验） |
+| plan_adjustments | from_version, to_version, items | **调整记录（只读留痕，不保存回退快照）** |
 | milestones | plan_id, start_date, end_date | 阶段 |
 | tasks | criteria, est_hours, due_date, status | 任务与完成标准 |
 | submissions | content, file_name | 成果 |
@@ -185,6 +192,7 @@ evolve-ai-app/
 | progress_logs | user_id, type, text | 进度日志：连续天数与热力图的数据源 |
 | homeworks | user_id, course, title, due_date, priority, status | **作业分类**：按科目分组、状态流转、完成回流积分 |
 | exams | user_id, subject, exam_date, target_score, actual_score | **考试与成绩**：目标分/实际分/达成率，记录结果 |
+| course_notes | course_id, practice_id, title, content, images | **多模态笔记**：通用知识点感悟或某道题的做题/错题笔记，含自己的复习图片（PNG/JPEG base64） |
 
 ## 接口清单
 
@@ -232,6 +240,11 @@ evolve-ai-app/
 | POST | /api/courses/{course_id}/practice/answer-batch | 批量提交复习题作答（≤50 题，逐题独立提交、部分成功；幂等 + 乐观锁，单题失败不影响其他题） |
 | GET | /api/courses/{course_id}/practice/export?scope=all\|wrong\|review\|mastered | 导出题库/错题本完整数据（含答案、解析、原文出处、掌握度、作答历史），供前端生成 Markdown / PDF |
 | POST | /api/courses/{course_id}/files/batch | 批量导入课程本地资料（单文件 ≤20 MB，单次 ≤20 个 / 60 MB；单文件问题计入 `failed`，不阻断其他文件） |
+| GET/POST | /api/courses/{course_id}/notes | 读取 / 新建多模态知识点笔记（知识点、感悟、自己的图片） |
+| PUT/DELETE | /api/courses/{course_id}/notes/{note_id} | 编辑笔记（追加/移除图片）或删除笔记 |
+| GET | /api/courses/{course_id}/notes/{note_id}/images/{image_id} | 读取笔记图片（需登录且只能访问自己的课程） |
+| POST | /api/courses/{course_id}/notes/recognize | AI 识图：把上传图片整理为可编辑笔记草稿（失败时友好降级，可手动记录） |
+| GET/PUT/DELETE | /api/courses/{course_id}/practice/{practice_id}/note | 读取 / 保存 / 删除某道题的做题（错题）图文笔记 |
 | GET | /api/profile/documents | 已导入资料列表（正文预览、摘要、分析引擎与关联画像事实） |
 | POST | /api/profile/documents | 从本地资料抽取正文并分析（PDF / DOCX / PPTX / TXT / MD / CSV）；生成待确认事实 |
 | POST | /api/profile/documents/{doc_id}/reanalyze | 用当前模型配置重新分析单份资料（无 Key 时本地规则） |

@@ -224,12 +224,12 @@ export default function App() {
             type="button"
             className="brand brand-link"
             onClick={() => go('home')}
-            title="回到知伴首页"
-            aria-label="回到知伴首页"
+            title="回到知了计划首页"
+            aria-label="回到知了计划首页"
           >
             <div className="brand-mark">知</div>
             <div className="brand-text">
-              <strong>知伴</strong>
+              <strong>知了计划</strong>
               <span>Evolve AI · 全科目学伴</span>
             </div>
           </button>

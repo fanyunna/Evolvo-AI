@@ -60,6 +60,12 @@ def migrate():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE course_practices ADD COLUMN variant_of INTEGER"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_course_practices_variant_of ON course_practices (variant_of)"))
+    if "course_notes" in tables:
+        cols = {c["name"] for c in insp.get_columns("course_notes")}
+        if "practice_id" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE course_notes ADD COLUMN practice_id INTEGER"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_course_notes_practice_id ON course_notes (practice_id)"))
 
 
 def get_db():

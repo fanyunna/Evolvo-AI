@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from .api import router, get_current_user, owned_course
 from .db import get_db
-from .models import User, LearningRecord, CoursePractice, PracticeAttempt
+from .models import User, LearningRecord, CoursePractice, PracticeAttempt, CourseNote
 from .learning import find_record
 from . import llm
 from .rag import advanced_retrieve, cached_passages, clear_cache
@@ -323,6 +323,26 @@ def practice_data(practice):
     return {"id": practice.id, "question": practice.question, "options": practice.options,
             "sources": practice.sources, "due": practice.due_date.isoformat(), "version": practice.version,
             "variant_of": getattr(practice, "variant_of", None)}
+
+
+def practice_note_meta(db: Session, course_id: int, practice_id: int) -> dict | None:
+    """返回某道题的做题/错题笔记元信息（正文与图片元数据，不含图片 base64）。"""
+    note = db.scalar(select(CourseNote).where(
+        CourseNote.course_id == course_id,
+        CourseNote.practice_id == practice_id,
+    ).order_by(CourseNote.id.desc()))
+    if note is None:
+        return None
+    return {
+        "id": note.id,
+        "title": note.title or "",
+        "content": note.content or "",
+        "images": [
+            {key: image.get(key) for key in ("id", "filename", "mime", "size")}
+            for image in (note.images or []) if isinstance(image, dict)
+        ],
+        "updated_at": note.updated_at.isoformat() if note.updated_at else None,
+    }
 
 @router.post("/courses/{course_id}/practice/generate")
 def generate_practice(course_id: int, payload: SourceInput, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -694,6 +714,7 @@ def list_practice(course_id: int, user: User = Depends(get_current_user), db: Se
                        "attempt_count": len(attempts),
                        "wrong_count": wrong_count,
                        "ever_wrong": wrong_count > 0,
+                       "note": practice_note_meta(db, course_id, practice.id),
                        "history": [
             {"date": attempt.created_at.isoformat(), **attempt.result} for attempt in attempts]})
     return result
@@ -738,6 +759,7 @@ def export_practice(course_id: int, scope: str = "all", user: User = Depends(get
             "attempt_count": attempts_num,
             "variant_of": getattr(practice, "variant_of", None),
             "due_today": practice.due_date <= today,
+            "note": practice_note_meta(db, course_id, practice.id),
             "history": [{"date": attempt.created_at.isoformat(), **attempt.result} for attempt in attempts],
         })
     return {"course_name": course.name, "scope": scope, "total": len(items), "items": items}

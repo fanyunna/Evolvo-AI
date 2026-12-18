@@ -6,7 +6,7 @@ from fastapi import HTTPException
 from sqlalchemy import select
 from .db import DB_PATH
 from .models import (
-    CourseSpace, LearningTurn, LearningRecord, CoursePractice, PracticeAttempt,
+    CourseSpace, CourseNote, LearningTurn, LearningRecord, CoursePractice, PracticeAttempt,
     StudySchedule, WordBook, WordProgress, WordSelection, WordReceipt, RestoreReference,
     Homework, Exam,
 )
@@ -24,6 +24,8 @@ def learning_backup(user, db):
         "namespace": hashlib.sha256((str(DB_PATH) + user.email).encode()).hexdigest(),
         "courses": [{"id": course.id, "name": course.name, "materials": course.materials,
                      "progress": course.progress, "questions": course.questions} for course in courses],
+        "notes": rows(CourseNote, select(CourseNote).where(CourseNote.course_id.in_(course_ids)),
+                      ["id", "course_id", "practice_id", "title", "content", "images", "created_at", "updated_at"]),
         "turns": rows(LearningTurn, select(LearningTurn).where(LearningTurn.course_id.in_(course_ids)),
                       ["id","course_id","question","attempt","mode","answer","sources","correction","created_at"]),
         "records": rows(LearningRecord, select(LearningRecord).where(LearningRecord.course_id.in_(course_ids)),
@@ -49,7 +51,7 @@ def restore_learning(section, user, db, legacy):
         if not isinstance(section, dict) or not isinstance(section["namespace"], str):
             raise ValueError()
         namespace = section["namespace"][:80]
-        kinds = ["courses","turns","records","practices","attempts","schedules","books","word_progress","word_receipts"]
+        kinds = ["courses","notes","turns","records","practices","attempts","schedules","books","word_progress","word_receipts"]
         for kind in kinds:
             if not isinstance(section.get(kind, []), list) or len(section.get(kind, [])) > 100000:
                 raise ValueError()
@@ -125,6 +127,19 @@ def restore_learning(section, user, db, legacy):
                 "course_id": mapped("courses", item["course_id"]),
                 **{key: item[key] for key in ("question","options","correct","explanation","interval","version")},
                 "due_date": date.fromisoformat(item["due_date"]), "sources": remap_json(item["sources"])})
+        # 笔记依赖课程与练习：在 practices 恢复之后再重建 practice_id 映射。
+        for item in section.get("notes", []):
+            created_at = datetime.fromisoformat(item["created_at"])
+            updated_at = datetime.fromisoformat(item.get("updated_at") or item["created_at"])
+            restore("notes", CourseNote, item["id"], {
+                "course_id": mapped("courses", item["course_id"]),
+                "practice_id": mapped("practices", item["practice_id"]) if item.get("practice_id") else None,
+                "title": str(item.get("title", ""))[:160],
+                "content": str(item.get("content", ""))[:8000],
+                "images": deepcopy(item.get("images") if isinstance(item.get("images"), list) else []),
+                "created_at": created_at,
+                "updated_at": updated_at,
+            })
         for item in section.get("attempts", []):
             restore("attempts", PracticeAttempt, item["id"], {
                 "practice_id": mapped("practices", item["practice_id"]), "request_id": item["request_id"],

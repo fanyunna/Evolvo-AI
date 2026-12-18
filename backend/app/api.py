@@ -592,7 +592,6 @@ def get_plan(goal_id: int, user: User = Depends(get_current_user), db: Session =
             "to": a.to_version,
             "items": a.items or [],
             "at": _d(a.created_at),
-            "restorable": bool(a.snapshot),
         }
         for a in sorted(plan.adjustments, key=lambda x: x.id, reverse=True)
     ]
@@ -701,58 +700,19 @@ def adjust_plan(goal_id: int, body: AdjustIn, user: User = Depends(get_current_u
     preview, picked, proposed = _preview_for_keys(goal, plan, body.keys, weekly_hours)
     if not preview["can_apply"]:
         raise HTTPException(status_code=400, detail="所选调整不会产生实际变化，请重新选择")
-    before = snapshot_plan(plan)
     apply_snapshot_to_plan(db, plan, proposed, preserve_status=True, delete_missing=True)
     old_version = plan.version
     plan.version = old_version + 1
     applied = [item["title"] for item in picked]
+    # 计划只向前调整：记录本次调整以便只读回看，不再保存可回退快照。
     db.add(PlanAdjustment(
         plan_id=plan.id,
         from_version=old_version,
         to_version=plan.version,
         items=applied,
-        snapshot=before,
+        snapshot=None,
     ))
     log_event(db, user.id, "plan", f"确认计划调整：{'；'.join(applied)[:220]}")
-    db.commit()
-    db.expire_all()
-    refreshed = current_plan(db, goal.id)
-    return plan_dict(refreshed)
-
-
-@router.post("/goals/{goal_id}/plan/restore/{target_version}", tags=["计划调整"])
-def restore_plan_version(
-    goal_id: int,
-    target_version: int,
-    user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    goal = owned_goal(db, user.id, goal_id)
-    plan = current_plan(db, goal.id)
-    if plan is None:
-        raise HTTPException(status_code=404, detail="该目标还没有成长路线")
-    if target_version == plan.version:
-        raise HTTPException(status_code=400, detail="当前已经是该版本")
-    adjustment = db.scalar(
-        select(PlanAdjustment).where(
-            PlanAdjustment.plan_id == plan.id,
-            PlanAdjustment.from_version == target_version,
-        ).order_by(PlanAdjustment.id.desc())
-    )
-    if adjustment is None or not adjustment.snapshot:
-        raise HTTPException(status_code=404, detail="该版本没有可恢复的计划快照")
-    before = snapshot_plan(plan)
-    apply_snapshot_to_plan(db, plan, adjustment.snapshot, preserve_status=True, delete_missing=True)
-    old_version = plan.version
-    plan.version = old_version + 1
-    db.add(PlanAdjustment(
-        plan_id=plan.id,
-        from_version=old_version,
-        to_version=plan.version,
-        items=[f"恢复到 v{target_version}"],
-        snapshot=before,
-    ))
-    log_event(db, user.id, "plan", f"恢复计划到 v{target_version}，生成 v{plan.version}；已完成进度保留")
     db.commit()
     db.expire_all()
     refreshed = current_plan(db, goal.id)
@@ -2237,6 +2197,9 @@ def delete_course_space(course_id: int, user: User = Depends(get_current_user),
         for attempt in db.scalars(select(PracticeAttempt).where(PracticeAttempt.practice_id == practice.id)).all():
             db.delete(attempt)
         db.delete(practice)
+    from .models import CourseNote
+    for note in db.scalars(select(CourseNote).where(CourseNote.course_id == course_id)).all():
+        db.delete(note)
     db.delete(course)
     db.commit()
     return {"ok": True}
