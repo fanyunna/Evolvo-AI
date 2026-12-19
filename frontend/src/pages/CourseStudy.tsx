@@ -14,10 +14,16 @@ interface Source {
   text: string
 }
 
+type QuestionKind = 'choice' | 'truefalse' | 'blank' | 'short' | 'experiment'
+
 interface Practice {
   id: number
   question: string
   options: string[]
+  kind?: QuestionKind
+  kind_label?: string
+  answer_text?: string | null
+  keywords?: string[]
   sources: Source[]
   due: string
   version: number
@@ -31,20 +37,27 @@ interface Practice {
 
 interface Result {
   correct: boolean
-  answer: number
+  answer: number | string
   explanation: string
   diagnosis: string
   due: string
+  kind?: QuestionKind
+  kind_label?: string
+  hit_keywords?: string[]
   used_hint?: boolean
   confidence?: number
   choice?: number
+  my_answer?: string
   seconds?: number
 }
 
 interface ExportItem {
   question: string
   options: string[]
-  correct: number
+  kind?: QuestionKind
+  kind_label?: string
+  keywords?: string[]
+  correct: number | null
   answer: string
   explanation: string
   sources: Source[]
@@ -69,6 +82,26 @@ const EXPORT_SCOPE_LABEL: Record<BankFilter, string> = {
 
 const LETTERS = 'ABCDEFGH'
 
+const KIND_LABEL: Record<QuestionKind, string> = {
+  choice: '选择题', truefalse: '判断题', blank: '填空题', short: '简答题', experiment: '实验题',
+}
+function isObjective(kind?: QuestionKind): boolean {
+  return kind === 'choice' || kind === 'truefalse' || !kind
+}
+function kindLabel(kind?: QuestionKind): string {
+  return (kind && KIND_LABEL[kind]) || '选择题'
+}
+/** 统一格式化正确答案：客观题显示选项字母+文本，主观题显示采分关键词+参考答案文本。 */
+function formatAnswer(item: { kind?: QuestionKind; options: string[]; correct: number | null; answer: string; keywords?: string[] }): string {
+  const kind = item.kind || 'choice'
+  if (isObjective(kind)) {
+    const idx = typeof item.correct === 'number' ? item.correct : -1
+    return `${LETTERS[idx] || '?'}. ${item.answer || item.options[idx] || ''}`
+  }
+  const keys = item.keywords?.length ? `（采分点：${item.keywords.join('、')}）` : ''
+  return `${item.answer || '见解析'}${keys}`
+}
+
 function buildPracticeMarkdown(data: ExportData, scopeLabel: string): string {
   const lines: string[] = []
   lines.push(`# ${data.course_name} · 复习题库（${scopeLabel}）`, '')
@@ -76,12 +109,12 @@ function buildPracticeMarkdown(data: ExportData, scopeLabel: string): string {
   lines.push('---', '')
   data.items.forEach((item, index) => {
     const stateLabel = MASTERY_LABEL[item.mastery] || item.mastery
-    const flags = [stateLabel]
+    const flags = [kindLabel(item.kind), stateLabel]
     if (item.wrong_count > 0) flags.push(`曾答错 ${item.wrong_count} 次`)
-    lines.push(`## ${index + 1}. ${item.question}`, '')
+    lines.push(`## ${index + 1}. [${kindLabel(item.kind)}] ${item.question}`, '')
     lines.push(`> ${flags.join(' · ')}　下次复习：${fmtDate(item.due)}${item.due_today ? '（今日到期）' : ''}`, '')
-    item.options.forEach((option, i) => lines.push(`- ${LETTERS[i]}. ${option}`))
-    lines.push('', `**正确答案：${LETTERS[item.correct]}. ${item.answer}**`, '')
+    if (isObjective(item.kind)) item.options.forEach((option, i) => lines.push(`- ${LETTERS[i]}. ${option}`))
+    lines.push('', `**正确答案：${formatAnswer(item)}**`, '')
     lines.push(`**解析：** ${item.explanation}`, '')
     if (item.sources?.length) {
       lines.push('**原文出处：**')
@@ -107,11 +140,16 @@ function buildPracticeMarkdown(data: ExportData, scopeLabel: string): string {
     if (item.history?.length) {
       lines.push('<details><summary>错题与作答记录</summary>', '')
       item.history.forEach((h) => {
+        const myAnswer = typeof h.my_answer === 'string' && h.my_answer
+          ? `我的作答「${h.my_answer.slice(0, 60)}」`
+          : (typeof h.choice === 'number' ? `我的选择 ${LETTERS[h.choice]}` : '')
+        const correctAnswer = typeof h.answer === 'number' ? `正确选项 ${LETTERS[h.answer]}` : `参考答案 ${h.answer}`
         const parts = [
           h.date.slice(0, 10),
           h.correct ? '答对' : '答错',
-          typeof h.choice === 'number' ? `我的选择 ${LETTERS[h.choice]}` : '',
-          `正确答案 ${LETTERS[h.answer]}`,
+          myAnswer,
+          correctAnswer,
+          h.hit_keywords?.length ? `命中采分点 ${h.hit_keywords.join('、')}` : '',
           h.used_hint ? '参考了提示' : '',
           h.diagnosis || '',
           `下次 ${fmtDate(h.due)}`,
@@ -176,20 +214,25 @@ function openPrintPage(data: ExportData, scopeLabel: string) {
   const esc = escapeHtml
   const cards = data.items.map((item, index) => {
     const stateLabel = MASTERY_LABEL[item.mastery] || item.mastery
-    const flags = [stateLabel]
+    const flags = [kindLabel(item.kind), stateLabel]
     if (item.wrong_count > 0) flags.push(`曾答错 ${item.wrong_count} 次`)
-    const options = item.options.map((option, i) =>
-      `<li class="${i === item.correct ? 'right' : ''}"><b>${LETTERS[i]}.</b> ${esc(option)}${i === item.correct ? ' ✓' : ''}</li>`).join('')
+    const options = isObjective(item.kind)
+      ? item.options.map((option, i) =>
+          `<li class="${i === item.correct ? 'right' : ''}"><b>${LETTERS[i]}.</b> ${esc(option)}${i === item.correct ? ' ✓' : ''}</li>`).join('')
+      : ''
     const sources = item.sources?.length
       ? `<div class="src"><b>原文出处</b>${item.sources.map((s) => `<div>${esc(s.filename || '资料')} · ${esc(s.location || '')}${s.page ? ' ' + s.page : ''}${s.text ? '<br><span>' + esc(s.text.replace(/\s+/g, ' ').slice(0, 180)) + '</span>' : ''}</div>`).join('')}</div>`
       : ''
     const history = item.history?.length
       ? `<div class="hist"><b>错题与作答记录</b>${item.history.map((h) => {
+          const myAnswer = typeof h.my_answer === 'string' && h.my_answer
+            ? `我的作答「${h.my_answer.slice(0, 60)}」`
+            : (typeof h.choice === 'number' ? `我的选择 ${LETTERS[h.choice]}` : '')
+          const correctAnswer = typeof h.answer === 'number' ? `正确选项 ${LETTERS[h.answer]}` : `参考答案 ${h.answer}`
           const parts = [
-            h.date.slice(0, 10), h.correct ? '答对' : '答错',
-            typeof h.choice === 'number' ? `我的选择 ${LETTERS[h.choice]}` : '',
-            `正确答案 ${LETTERS[h.answer]}`, h.used_hint ? '参考了提示' : '',
-            h.diagnosis || '', `下次 ${fmtDate(h.due)}`,
+            h.date.slice(0, 10), h.correct ? '答对' : '答错', myAnswer, correctAnswer,
+            h.hit_keywords?.length ? `命中采分点 ${h.hit_keywords.join('、')}` : '',
+            h.used_hint ? '参考了提示' : '', h.diagnosis || '', `下次 ${fmtDate(h.due)}`,
           ].filter(Boolean)
           return `<div>${esc(parts.join(' · '))}</div>`
         }).join('')}</div>`
@@ -204,7 +247,8 @@ function openPrintPage(data: ExportData, scopeLabel: string) {
     const note = noteContent.trim() || noteImages
       ? `<div class="note"><b>我的做题笔记 / 错因与感悟</b>${noteContent.trim() ? `<p>${esc(noteContent)}</p>` : ''}${noteImages}</div>`
       : ''
-    return `<article class="card"><div class="meta">${index + 1}. ${esc(item.question)}<span class="flags">${esc(flags.join(' · '))}　下次复习 ${esc(fmtDate(item.due))}${item.due_today ? '（今日到期）' : ''}</span></div><ol class="opts">${options}</ol><p class="answer"><b>正确答案：${LETTERS[item.correct]}. ${esc(item.answer)}</b></p><p class="exp"><b>解析：</b>${esc(item.explanation)}</p>${sources}${note}${history}</article>`
+    const answerHtml = isObjective(item.kind) ? `${LETTERS[item.correct as number] || '?'}. ${esc(item.answer)}` : esc(formatAnswer(item))
+    return `<article class="card"><div class="meta">${index + 1}. [${esc(kindLabel(item.kind))}] ${esc(item.question)}<span class="flags">${esc(flags.join(' · '))}　下次复习 ${esc(fmtDate(item.due))}${item.due_today ? '（今日到期）' : ''}</span></div>${options ? `<ol class="opts">${options}</ol>` : ''}<p class="answer"><b>正确答案：${answerHtml}</b></p><p class="exp"><b>解析：</b>${esc(item.explanation)}</p>${sources}${note}${history}</article>`
   }).join('')
   const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${esc(data.course_name)} · 复习题库（${esc(scopeLabel)}）</title><style>
     @page{size:A4;margin:16mm}body{font-family:"Microsoft YaHei","PingFang SC",sans-serif;color:#1f2733;line-height:1.6;margin:0}
@@ -346,6 +390,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
   const [answer, setAnswer] = useState<{ answer: string; sources: Source[] } | null>(null)
   const [examTopic, setExamTopic] = useState('')
   const [examCount, setExamCount] = useState(5)
+  const [examKinds, setExamKinds] = useState<QuestionKind[]>([])  // 空=混合全部题型
   const [examReport, setExamReport] = useState<{
     count: number
     skipped: { question?: string; reason: string }[]
@@ -355,6 +400,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
   } | null>(null)
   const [studyError, setStudyError] = useState('')
   const [choices, setChoices] = useState<Record<number, number>>({})
+  const [textAnswers, setTextAnswers] = useState<Record<number, string>>({})
   const [confidence, setConfidence] = useState<Record<number, number>>({})
   const [hints, setHints] = useState<Record<number, boolean>>({})
   const [results, setResults] = useState<Record<number, Result>>({})
@@ -511,6 +557,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
         file_ids: selectedFileIds,
         topic: examTopic.trim(),
         count: examCount,
+        kinds: examKinds.length ? examKinds : undefined,
       })
       await load()
       setExamReport({
@@ -554,10 +601,14 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
     }
   }
 
-  // 已选好答案、但尚未提交的题目（会话内 results 中没有结果）。
+  // 已作答（客观题选中选项 / 主观题填写文字）、但尚未提交的题目。
+  const isAnswered = (p: Practice) => isObjective(p.kind)
+    ? choices[p.id] !== undefined
+    : (textAnswers[p.id] ?? '').trim().length > 0
   const pendingPractices = useMemo(
-    () => practices.filter((p) => choices[p.id] !== undefined && !results[p.id]),
-    [practices, choices, results],
+    () => practices.filter((p) => isAnswered(p) && !results[p.id]),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [practices, choices, textAnswers, results],
   )
 
   const submitAll = async () => {
@@ -568,7 +619,8 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
     try {
       const items = pendingPractices.map((p) => ({
         practice_id: p.id,
-        choice: choices[p.id],
+        choice: isObjective(p.kind) ? choices[p.id] : undefined,
+        answer: isObjective(p.kind) ? undefined : (textAnswers[p.id] ?? '').trim(),
         confidence: confidence[p.id] || 2,
         used_hint: hints[p.id] || false,
         seconds,
@@ -626,6 +678,11 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
       return next
     })
     setChoices((previous) => {
+      const next = { ...previous }
+      delete next[practiceId]
+      return next
+    })
+    setTextAnswers((previous) => {
       const next = { ...previous }
       delete next[practiceId]
       return next
@@ -835,6 +892,9 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                   {unsupportedCount > 0 && (
                     <p className="study-helper-note">另有 {unsupportedCount} 个文件暂不支持出题（当前支持 PDF / TXT / DOCX / PPTX）。</p>
                   )}
+                  {selectedFileIds.length > 8 && (
+                    <p className="study-helper-note">已选 {selectedFileIds.length} 份资料，系统会自动取其中前 8 份用于出题。</p>
+                  )}
                 </div>
                 <div className="exam-builder-row">
                   <label>
@@ -855,6 +915,22 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                       <option value={10}>10 道 · 期末冲刺</option>
                     </select>
                   </label>
+                  <div className="exam-kind-picker">
+                    <span>题型 <small>不选则自动混合全部题型</small></span>
+                    <div className="exam-kind-options">
+                      {(Object.keys(KIND_LABEL) as QuestionKind[]).map((kind) => (
+                        <label key={kind} className={`exam-kind${examKinds.includes(kind) ? ' active' : ''}`}>
+                          <input
+                            type="checkbox"
+                            checked={examKinds.includes(kind)}
+                            onChange={() => setExamKinds((previous) =>
+                              previous.includes(kind) ? previous.filter((k) => k !== kind) : [...previous, kind])}
+                          />
+                          {KIND_LABEL[kind]}
+                        </label>
+                      ))}
+                    </div>
+                  </div>
                   <button
                     className="btn btn-primary"
                     disabled={busyAction !== null}
@@ -945,6 +1021,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                     <div className="practice-head">
                       <span className="practice-index">
                         {practice.variant_of ? '错题变式' : `复习题 ${String(index + 1).padStart(2, '0')}`}
+                        <i className="kind-chip">{practice.kind_label || kindLabel(practice.kind)}</i>
                         <i className={`mastery-${mastery}`}>{MASTERY_LABEL[mastery]}</i>
                         {isWrong(practice) && <i className="wrong-chip">错题</i>}
                       </span>
@@ -981,24 +1058,39 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                       </details>
                     )}
                     <fieldset disabled={busyAction !== null || !!result}>
-                      <legend>选择答案</legend>
-                      <div className="practice-options">
-                        {practice.options.map((option, optionIndex) => (
-                          <label
-                            className={`practice-option${chosen === optionIndex ? ' selected' : ''}${result && result.answer === optionIndex ? ' right' : ''}${result && chosen === optionIndex && !result.correct ? ' wrong' : ''}`}
-                            key={optionIndex}
-                          >
-                            <input
-                              type="radio"
-                              name={'practice-' + practice.id}
-                              checked={chosen === optionIndex}
-                              onChange={() => setChoices((previous) => ({ ...previous, [practice.id]: optionIndex }))}
-                            />
-                            <span className="option-letter">{String.fromCharCode(65 + optionIndex)}</span>
-                            <span>{option}</span>
-                          </label>
-                        ))}
-                      </div>
+                      <legend>{isObjective(practice.kind) ? '选择答案' : '写出你的答案'}</legend>
+                      {isObjective(practice.kind) ? (
+                        <div className="practice-options">
+                          {practice.options.map((option, optionIndex) => (
+                            <label
+                              className={`practice-option${chosen === optionIndex ? ' selected' : ''}${result && result.answer === optionIndex ? ' right' : ''}${result && chosen === optionIndex && !result.correct ? ' wrong' : ''}`}
+                              key={optionIndex}
+                            >
+                              <input
+                                type="radio"
+                                name={'practice-' + practice.id}
+                                checked={chosen === optionIndex}
+                                onChange={() => setChoices((previous) => ({ ...previous, [practice.id]: optionIndex }))}
+                              />
+                              <span className="option-letter">{String.fromCharCode(65 + optionIndex)}</span>
+                              <span>{option}</span>
+                            </label>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="practice-text-answer">
+                          <textarea
+                            value={textAnswers[practice.id] ?? ''}
+                            placeholder={practice.kind === 'blank' ? '填入空白处应填的内容…' : '分点写出要点，命中关键词即可判分…'}
+                            rows={practice.kind === 'blank' ? 2 : 4}
+                            maxLength={2000}
+                            onChange={(event) => setTextAnswers((previous) => ({ ...previous, [practice.id]: event.target.value }))}
+                          />
+                          {result && result.hit_keywords && result.hit_keywords.length > 0 && (
+                            <p className="answer-hit-tip">命中采分点：{result.hit_keywords.join('、')}</p>
+                          )}
+                        </div>
+                      )}
                     </fieldset>
                     <div className="practice-controls">
                       <label>
@@ -1041,13 +1133,13 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                       </div>
                     )}
                     {!result ? (
-                      <div className={`practice-pending${chosen !== undefined ? ' picked' : ''}`}>
-                        {chosen !== undefined ? '已选好答案，提交后统一诊断并安排复习' : '选择答案后，在下方统一提交'}
+                      <div className={`practice-pending${isAnswered(practice) ? ' picked' : ''}`}>
+                        {isAnswered(practice) ? '已作答，提交后统一诊断并安排复习' : '作答后，在下方统一提交'}
                       </div>
                     ) : (
                       <div className={`practice-result-summary ${result.correct ? 'ok' : 'warn'}`}>
                         <div>
-                          <b>{result.correct ? '答对了' : '需要再练'} · 正确选项 {String.fromCharCode(65 + result.answer)}</b>
+                          <b>{result.correct ? '答对了' : '需要再练'} · 正确答案 {typeof result.answer === 'number' ? `${String.fromCharCode(65 + result.answer)}. ${practice.options[result.answer] || ''}` : result.answer}</b>
                           <p>{result.diagnosis} · 下次复习 {fmtDate(result.due)}</p>
                         </div>
                         <button className="btn btn-sm btn-ghost" onClick={() => setResultModal({ practice, result })}>查看解析</button>
@@ -1129,7 +1221,13 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
           <div className={`modal-result ${resultModal.result.correct ? 'ok' : 'warn'}`}>
             <span className="modal-result-mark" aria-hidden="true">{resultModal.result.correct ? '✓' : '↻'}</span>
             <div>
-              <b>正确选项：{String.fromCharCode(65 + resultModal.result.answer)}</b>
+              <b>{typeof resultModal.result.answer === 'number'
+                ? `正确选项：${String.fromCharCode(65 + resultModal.result.answer)}. ${resultModal.practice.options[resultModal.result.answer] || ''}`
+                : `参考答案：${resultModal.result.answer}`}</b>
+              {resultModal.result.my_answer && <p className="modal-my-answer">我的作答：{resultModal.result.my_answer}</p>}
+              {resultModal.result.hit_keywords && resultModal.result.hit_keywords.length > 0 && (
+                <p className="modal-hit-tip">命中采分点：{resultModal.result.hit_keywords.join('、')}</p>
+              )}
               <p>{resultModal.result.explanation}</p>
               <p className="modal-diagnosis">{resultModal.result.diagnosis} · 系统已安排下次复习日期。</p>
             </div>

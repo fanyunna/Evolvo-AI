@@ -4,6 +4,11 @@
 
 原型（纯前端演示版）在 `../evolve-ai/`，本目录是接入数据库与真实接口的实现。
 
+## 2026-12-19 突击复习划重点
+
+- **突击复习 · 划重点**：我的课程新增「突击复习」标签页，勾选多份资料（≤10 份）后一键生成一份结构化重点文档：**核心考点**（带页码/片段出处）、**必背清单**、**易混点**和跨资料的**复习建议**；可填写突击目标、选择速览/标准/详尽三档深度。新增 `POST /api/courses/{course_id}/cram/generate`（复用资料解析与切片缓存，不落库）；有模型时逐份提炼并校给出处，无模型或调用失败自动按词频规则降级；生成的文档可导出 **Markdown**、导出 **PDF**（打印页另存），也可一键存入「笔记感悟」。
+- **复习题支持 5 种题型**：期末复习题从单一选择题扩展为 **选择题 / 判断题 / 填空题 / 简答题 / 实验题**，出题时按资料内容自动混合（可在出题面板勾选限定题型）。客观题按选项索引判分，主观题由模型给出**采分关键词**、按命中率自动判分（填空要求全命中，简答/实验 ≥60%），并展示命中采分点；引用溯源、原文审核、错题本、批量作答、变式题、Markdown/PDF 导出全部适配多题型。数据模型新增 `kind/answer_text/keywords` 三列（幂等迁移，老题默认选择题），`POST /review/generate` 增加可选 `kinds` 参数，作答接口兼容 `choice`（客观）与 `answer`（主观）。
+
 ## 2026-12-18 答辩反馈修订
 
 - **品牌统一**：产品主名称由“知伴”更新为 **知了计划**（代码层标识仍为 Evolve AI），首页、登录页、侧边栏、文档与构建产物同步更新；
@@ -237,14 +242,15 @@ evolve-ai-app/
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | /api/courses/{course_id}/practice/answer-batch | 批量提交复习题作答（≤50 题，逐题独立提交、部分成功；幂等 + 乐观锁，单题失败不影响其他题） |
-| GET | /api/courses/{course_id}/practice/export?scope=all\|wrong\|review\|mastered | 导出题库/错题本完整数据（含答案、解析、原文出处、掌握度、作答历史），供前端生成 Markdown / PDF |
+| POST | /api/courses/{course_id}/practice/answer-batch | 批量提交复习题作答（≤50 题，逐题独立提交、部分成功；幂等 + 乐观锁，单题失败不影响其他题；客观题传 `choice`，主观题传 `answer`） |
+| GET | /api/courses/{course_id}/practice/export?scope=all\|wrong\|review\|mastered | 导出题库/错题本完整数据（含答案、解析、原文出处、掌握度、作答历史；含题型与采分关键词），供前端生成 Markdown / PDF |
 | POST | /api/courses/{course_id}/files/batch | 批量导入课程本地资料（单文件 ≤20 MB，单次 ≤20 个 / 60 MB；单文件问题计入 `failed`，不阻断其他文件） |
 | GET/POST | /api/courses/{course_id}/notes | 读取 / 新建多模态知识点笔记（知识点、感悟、自己的图片） |
 | PUT/DELETE | /api/courses/{course_id}/notes/{note_id} | 编辑笔记（追加/移除图片）或删除笔记 |
 | GET | /api/courses/{course_id}/notes/{note_id}/images/{image_id} | 读取笔记图片（需登录且只能访问自己的课程） |
 | POST | /api/courses/{course_id}/notes/recognize | AI 识图：把上传图片整理为可编辑笔记草稿（失败时友好降级，可手动记录） |
 | GET/PUT/DELETE | /api/courses/{course_id}/practice/{practice_id}/note | 读取 / 保存 / 删除某道题的做题（错题）图文笔记 |
+| POST | /api/courses/{course_id}/cram/generate | 突击复习划重点：多份资料（≤10）生成结构化重点文档（核心考点/必背/易混点/复习建议，带出处），AI 提炼失败自动按词频降级，不落库 |
 | GET | /api/profile/documents | 已导入资料列表（正文预览、摘要、分析引擎与关联画像事实） |
 | POST | /api/profile/documents | 从本地资料抽取正文并分析（PDF / DOCX / PPTX / TXT / MD / CSV）；生成待确认事实 |
 | POST | /api/profile/documents/{doc_id}/reanalyze | 用当前模型配置重新分析单份资料（无 Key 时本地规则） |

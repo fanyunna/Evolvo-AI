@@ -60,6 +60,16 @@ def migrate():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE course_practices ADD COLUMN variant_of INTEGER"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_course_practices_variant_of ON course_practices (variant_of)"))
+        # 多题型：老库默认按选择题处理，答案字段可空
+        if "kind" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE course_practices ADD COLUMN kind VARCHAR(16) NOT NULL DEFAULT 'choice'"))
+        if "answer_text" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE course_practices ADD COLUMN answer_text TEXT"))
+        if "keywords" not in cols:
+            with engine.begin() as conn:
+                conn.execute(text("ALTER TABLE course_practices ADD COLUMN keywords JSON NOT NULL DEFAULT '[]'"))
     if "course_notes" in tables:
         cols = {c["name"] for c in insp.get_columns("course_notes")}
         if "practice_id" not in cols:

@@ -104,15 +104,18 @@ with SessionLocal() as db:
     assert len(list_practice(course_id, user, db)) == 3
 
     # 未配置大模型时的本地兜底：直接从资料句子生成带原文依据的填空题。
-    local = generate_review_set(
-        course_id,
-        ReviewGenerateInput(file_ids=[file_a, file_b], topic="", count=2),
-        user, db,
-    )
+    # 显式关闭模型，避免开发机上配置了 Key 时测试走向真实 AI 路径。
+    with patch("backend.app.course_study.llm.enabled", return_value=False):
+        local = generate_review_set(
+            course_id,
+            ReviewGenerateInput(file_ids=[file_a, file_b], topic="", count=2),
+            user, db,
+        )
     assert local["fallback"] is True and local["count"] == 2
     assert all("____" in item["question"] for item in local["created"])
     local_original = local["created"][0]
-    local_variant = generate_practice_variant(course_id, local_original["id"], user, db)
+    with patch("backend.app.course_study.llm.enabled", return_value=False):
+        local_variant = generate_practice_variant(course_id, local_original["id"], user, db)
     assert local_variant["fallback"] is True and local_variant["variant_of"] == local_original["id"]
 
 engine.dispose()

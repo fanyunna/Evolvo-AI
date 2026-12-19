@@ -3,6 +3,7 @@ import { getToken } from '../lib/api'
 import { readCourseResponse } from '../lib/courseResponse'
 import CourseFiles from './CourseFiles'
 import CourseNotes from './CourseNotes'
+import CramPage from './Cram'
 import CourseStudy from './CourseStudy'
 import CourseTutor from './CourseTutor'
 import LearningDesk from './LearningDesk'
@@ -17,14 +18,15 @@ interface Course {
   questions: string
 }
 
-type WorkspaceTab = 'files' | 'notes' | 'study' | 'records'
+type WorkspaceTab = 'files' | 'notes' | 'cram' | 'study' | 'records'
 
 const empty = { name: '', materials: '', progress: '', questions: '' }
 const TABS: { id: WorkspaceTab; step: string; label: string; desc: string }[] = [
   { id: 'files', step: '01', label: '资料库', desc: '导入课件、文档与图片' },
   { id: 'notes', step: '02', label: '笔记感悟', desc: '知识点配图 · 笔记与 AI 识图' },
-  { id: 'study', step: '03', label: '期末复习', desc: '资料问答 · 批量出题 · 错题变式' },
-  { id: 'records', step: '04', label: '学习记录', desc: '证据 · 错题 · 七天排程' },
+  { id: 'cram', step: '03', label: '突击复习', desc: '划重点 · 汇总重点文档' },
+  { id: 'study', step: '04', label: '期末复习', desc: '资料问答 · 批量出题 · 错题变式' },
+  { id: 'records', step: '05', label: '学习记录', desc: '证据 · 错题 · 七天排程' },
 ]
 
 const draftOf = (course: Course) => ({
@@ -220,7 +222,7 @@ export default function CoursesPage() {
                   <div>
                     <span className="course-active-tag">当前课程</span>
                     <h2>{draft.name || '未命名课程'}</h2>
-                    <p>四步工作台：导入资料 → 记录图文笔记 → 生成期末复习题 → 复盘学习记录。</p>
+                    <p>五步工作台：导入资料 → 记录图文笔记 → 突击划重点 → 生成期末复习题 → 复盘学习记录。</p>
                   </div>
                 </div>
                 <div className="course-workbench-actions">
@@ -272,6 +274,7 @@ export default function CoursesPage() {
               <section className="course-workspace-panel" role="tabpanel">
                 {tab === 'files' && <CourseFiles key={'files-' + selected} courseId={selected} />}
                 {tab === 'notes' && <CourseNotes key={'notes-' + selected} courseId={selected} />}
+                {tab === 'cram' && <CramPage key={'cram-' + selected} courseId={selected} />}
                 {tab === 'study' && <CourseStudy key={'study-' + selected} courseId={selected} />}
                 {tab === 'records' && <LearningDesk key={'records-' + selected} courseId={selected} />}
               </section>

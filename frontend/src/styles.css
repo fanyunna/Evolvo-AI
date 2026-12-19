@@ -3887,3 +3887,22 @@ html[data-theme="dark"] .course-hero h1{background:linear-gradient(100deg,#F1F4F
 .td-load-bar span{width:100%;background:var(--mint);border-radius:5px 5px 0 0;transition:height .3s}
 .td-load-tip{display:flex;align-items:center;gap:6px;margin-top:10px;font-size:11px;color:var(--ink-3);line-height:1.5}
 .td-load-tip svg{width:12px;height:12px;flex:none}
+
+/* ============ 多题型：题型标签 / 文本作答 / 题型选择 ============ */
+.practice-index .kind-chip{font-style:normal;margin-left:6px;padding:1px 5px;border-radius:4px;background:rgba(95,82,242,.12);color:var(--violet);font-size:8px}
+.practice-text-answer{margin-top:4px}
+.practice-text-answer textarea{width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--line);border-radius:9px;background:var(--card);color:var(--ink);font:inherit;font-size:12.5px;line-height:1.6;resize:vertical;min-height:52px;outline:none}
+.practice-text-answer textarea:focus{border-color:var(--violet);box-shadow:0 0 0 3px rgba(95,82,242,.1)}
+.practice-text-answer textarea:disabled{opacity:.8}
+.answer-hit-tip{margin:6px 0 0;font-size:11px;color:var(--mint);font-weight:600}
+.exam-kind-picker{margin:4px 0 0}
+.exam-kind-picker>span{display:block;font-size:11px;font-weight:600;color:var(--ink-2);margin-bottom:6px}
+.exam-kind-picker>span small{font-weight:400;color:var(--ink-3);margin-left:4px}
+.exam-kind-options{display:flex;flex-wrap:wrap;gap:6px}
+.exam-kind{display:inline-flex;align-items:center;gap:4px;padding:4px 9px;border:1px solid var(--line);border-radius:var(--r-pill);font-size:11px;color:var(--ink-2);cursor:pointer;user-select:none;transition:all .15s}
+.exam-kind:hover{border-color:var(--violet);color:var(--violet)}
+.exam-kind.active{border-color:var(--violet);background:var(--violet-soft);color:var(--violet);font-weight:600}
+.exam-kind input{position:absolute;opacity:0;pointer-events:none}
+.modal-my-answer,.modal-hit-tip{margin:6px 0;font-size:12px;color:var(--ink-2);line-height:1.6}
+.modal-hit-tip{color:var(--mint);font-weight:600}
+@media(max-width:680px){.exam-kind-options{gap:5px}.exam-kind{padding:3px 7px;font-size:10.5px}}

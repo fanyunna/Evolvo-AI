@@ -338,8 +338,11 @@ class CoursePractice(Base):
     id = Column(Integer, primary_key=True)
     course_id = Column(Integer, ForeignKey("course_spaces.id"), nullable=False, index=True)
     question = Column(Text, nullable=False)
+    kind = Column(String(16), nullable=False, default="choice")  # 题型：choice/truefalse/blank/short/experiment
     options = Column(JSON, nullable=False)
-    correct = Column(Integer, nullable=False)
+    correct = Column(Integer, nullable=True)  # 客观题正确选项索引；主观题为 None
+    answer_text = Column(Text, nullable=True)  # 填空/简答/实验题的参考答案文本
+    keywords = Column(JSON, nullable=False, default=list)  # 主观题采分关键词
     explanation = Column(Text, nullable=False)
     sources = Column(JSON, nullable=False)
     due_date = Column(Date, default=date.today, nullable=False)

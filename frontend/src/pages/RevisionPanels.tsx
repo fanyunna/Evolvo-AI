@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import Icon from '../components/Icon'
 import { api, ApiError, getToken } from '../lib/api'
-import { readCourseResponse } from '../lib/courseResponse'
+import { apiErrorDetail, readCourseResponse } from '../lib/courseResponse'
 import { fileToBase64, formatFileSize } from '../lib/files'
 import type { HomeworkImportItem, HomeworkSubject } from '../lib/types'
 
@@ -11,7 +11,7 @@ export async function revisionRequest(path: string, method = 'GET', body?: unkno
     body: body === undefined ? undefined : JSON.stringify(body),
   })
   const data = await readCourseResponse(response)
-  if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '请检查输入')
+  if (!response.ok) throw new Error(apiErrorDetail(data, '请检查输入'))
   return data
 }
 

@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getToken } from '../lib/api'
-import { readCourseResponse } from '../lib/courseResponse'
+import { readCourseResponse, apiErrorDetail } from '../lib/courseResponse'
 import { fileToBase64, MAX_UPLOAD_BYTES } from '../lib/files'
 import Icon from '../components/Icon'
 import './course-files-batch.css'
@@ -57,7 +57,7 @@ export default function CourseFiles({ courseId }: { courseId: number | null }) {
       body: data === undefined ? undefined : JSON.stringify(data),
     })
     const result = await readCourseResponse(response)
-    if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : '操作失败')
+    if (!response.ok) throw new Error(apiErrorDetail(result, '操作失败'))
     return result
   }
   useEffect(() => {

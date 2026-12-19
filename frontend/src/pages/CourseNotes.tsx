@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { getToken } from '../lib/api'
-import { readCourseResponse } from '../lib/courseResponse'
+import { readCourseResponse, apiErrorDetail } from '../lib/courseResponse'
 import { Modal, Skeleton, toast } from '../components/ui'
 import Icon from '../components/Icon'
 import './course-notes.css'
@@ -41,7 +41,7 @@ async function courseRequest(courseId: number, path: string, init: RequestInit =
     headers: { ...headers, ...((init.headers as Record<string, string> | undefined) ?? {}) },
   })
   const data = await readCourseResponse(response)
-  if (!response.ok) throw new Error(typeof data?.detail === 'string' ? data.detail : '操作失败，请稍后重试')
+  if (!response.ok) throw new Error(apiErrorDetail(data))
   return data
 }
 

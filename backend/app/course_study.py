@@ -8,7 +8,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from xml.etree import ElementTree
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
@@ -295,6 +295,7 @@ def with_inline_citations(answer: str, sources: list) -> str:
 class SourceInput(BaseModel):
     file_id: int
     question: str = Field(min_length=1, max_length=2000)
+    kind: str = Field(default="choice")  # choice/truefalse/blank/short/experiment
 
 @router.post("/courses/{course_id}/source-chat")
 def source_chat(course_id: int, payload: SourceInput, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
@@ -319,8 +320,62 @@ def source_chat(course_id: int, payload: SourceInput, user: User = Depends(get_c
     db.commit()
     return {"answer": answer, "sources": sources}
 
+# ---- 多题型支持 ----
+# 客观题（choice/truefalse）按选项索引判分；主观题（blank/short/experiment）按采分关键词命中率判分。
+QUESTION_KINDS = ("choice", "truefalse", "blank", "short", "experiment")
+KIND_LABEL = {
+    "choice": "选择题", "truefalse": "判断题", "blank": "填空题",
+    "short": "简答题", "experiment": "实验题",
+}
+OBJECTIVE_KINDS = ("choice", "truefalse")
+
+# 各题型的输出格式说明，拼进出题 prompt；kind 字段决定判分方式。
+KIND_SCHEMA = {
+    "choice": '"kind":"choice","question":"题干","options":["4个选项"],"correct":0到3的索引,"explanation":"解析"',
+    "truefalse": '"kind":"truefalse","question":"一句可判断对错的陈述","correct":0(正确)或1(错误),"explanation":"解析"',
+    "blank": '"kind":"blank","question":"含____空格的题干","answer_text":"填入空格的答案","keywords":["采分关键词"],"explanation":"解析"',
+    "short": '"kind":"short","question":"简答题干","answer_text":"参考答案要点","keywords":["采分关键词"],"explanation":"解析"',
+    "experiment": '"kind":"experiment","question":"实验设计或现象分析题","answer_text":"参考答案要点(步骤/现象/结论)","keywords":["采分关键词"],"explanation":"解析"',
+}
+
+
+def normalize_answer(text: str) -> str:
+    """判分用的答案归一化：去空白与常见标点、统一大小写。"""
+    return re.sub(r"[\s，。；：！？、,.!?;:\"'“”‘’（）()《》【】\[\]：]+", "", (text or "").lower())
+
+
+def grade_answer(practice, choice, answer: str) -> tuple[bool, object, list[str]]:
+    """统一判分入口：返回 (是否正确, 答案展示值, 命中的关键词)。
+
+    - 客观题：choice 索引与 correct 相等即正确；
+    - 主观题：采分关键词命中率达标，或归一化答案与参考答案完全一致。
+      填空题要求全部关键词命中（更严格），简答/实验题命中率 ≥ 0.6。
+    """
+    kind = getattr(practice, "kind", "choice") or "choice"
+    if kind in OBJECTIVE_KINDS:
+        correct = choice is not None and choice == practice.correct
+        return correct, practice.correct, []
+    keywords = [str(k).strip() for k in (getattr(practice, "keywords", None) or []) if str(k).strip()]
+    user_norm = normalize_answer(answer)
+    ref_norm = normalize_answer(getattr(practice, "answer_text", "") or "")
+    hit = [kw for kw in keywords if normalize_answer(kw) and normalize_answer(kw) in user_norm]
+    if not user_norm:
+        return False, getattr(practice, "answer_text", "") or "", hit
+    if ref_norm and ref_norm == user_norm:
+        return True, getattr(practice, "answer_text", ""), hit
+    if not keywords:
+        return False, getattr(practice, "answer_text", "") or "", hit
+    threshold = 1.0 if kind == "blank" else 0.6
+    correct = len(hit) / len(keywords) >= threshold
+    return correct, getattr(practice, "answer_text", "") or "", hit
+
+
 def practice_data(practice):
     return {"id": practice.id, "question": practice.question, "options": practice.options,
+            "kind": getattr(practice, "kind", "choice") or "choice",
+            "kind_label": KIND_LABEL.get(getattr(practice, "kind", "choice"), "选择题"),
+            "answer_text": getattr(practice, "answer_text", None),
+            "keywords": getattr(practice, "keywords", None) or [],
             "sources": practice.sources, "due": practice.due_date.isoformat(), "version": practice.version,
             "variant_of": getattr(practice, "variant_of", None)}
 
@@ -351,25 +406,23 @@ def generate_practice(course_id: int, payload: SourceInput, user: User = Depends
     all_chunks = cached_passages(course_id, payload.file_id, user, db,
                                  _file_signature(course_id, payload.file_id, db), passages)
     chunks = retrieve(all_chunks, payload.question)
-    result = model_json('按主题生成一道有唯一正确选项的诊断选择题。返回 {"question":"题目","options":["选项1","选项2","选项3","选项4"],"correct":0,"explanation":"解释正确答案及易混点","source_ids":[id]}。correct为0至3索引。答案必须有原文支持。',
-                        {"topic": payload.question, "sources": chunks})
-    options = result.get("options")
-    if (not isinstance(result.get("question"), str) or not result["question"].strip()
-        or not isinstance(options, list) or len(options) != 4
-        or any(not isinstance(option, str) or not option.strip() for option in options)
-        or len(set(options)) != 4 or type(result.get("correct")) is not int
-        or result["correct"] not in range(4) or not isinstance(result.get("explanation"), str)):
-        raise HTTPException(502, "练习结构不完整，请重试")
-    sources = cited_sources(result.get("source_ids"), chunks)
-    verification = model_json(
-        '独立审核题目是否有唯一正确选项及标准答案是否受原文支持。返回 {"supported":true或false,"quote":"逐字原文","reason":"审核理由"}。存在歧义或资料不足则supported为false。',
-        {"question": result["question"], "options": options, "correct": result["correct"], "sources": sources})
-    quote = verification.get("quote")
-    if (verification.get("supported") is not True or not isinstance(quote, str)
-        or len(quote.strip()) < 8 or not any(quote.strip() in source["text"] for source in sources)):
-        raise HTTPException(502, "练习未通过原文支持和答案审核，请换主题重试")
-    practice = CoursePractice(course_id=course_id, question=result["question"], options=options,
-                              correct=result["correct"], explanation=result["explanation"], sources=sources)
+    kind = payload.kind if payload.kind in QUESTION_KINDS else "choice"
+    result = model_json(
+        '按主题生成一道' + KIND_LABEL[kind] + '，答案必须有原文支持。返回 JSON 对象，字段：'
+        + KIND_SCHEMA[kind] + ',"source_ids":[资料片段id]。不要输出其他字段。',
+        {"topic": payload.question, "kind": KIND_LABEL[kind], "sources": chunks})
+    normalized = _normalize_question(result, chunks, "练习结构不完整，请重试")
+    if normalized["kind"] != kind:
+        normalized["kind"] = kind
+        if kind == "truefalse":
+            normalized["options"] = ["正确", "错误"]
+            normalized["correct"] = result.get("correct") if type(result.get("correct")) is int and result["correct"] in (0, 1) else 0
+    _verify_question(normalized)
+    practice = CoursePractice(
+        course_id=course_id, question=normalized["question"], kind=normalized["kind"],
+        options=normalized["options"], correct=normalized["correct"],
+        answer_text=normalized["answer_text"], keywords=normalized["keywords"],
+        explanation=normalized["explanation"], sources=normalized["sources"])
     db.add(practice)
     db.commit()
     db.refresh(practice)
@@ -377,37 +430,70 @@ def generate_practice(course_id: int, payload: SourceInput, user: User = Depends
 
 
 def _normalize_question(result: dict, chunks: list[dict], error_detail: str) -> dict:
-    options = result.get("options")
-    if (
-        not isinstance(result.get("question"), str) or not result["question"].strip()
-        or not isinstance(options, list) or len(options) != 4
-        or any(not isinstance(option, str) or not option.strip() for option in options)
-        or len(set(options)) != 4
-        or type(result.get("correct")) is not int
-        or result["correct"] not in range(4)
-        or not isinstance(result.get("explanation"), str)
-    ):
+    """把模型输出规范化为统一题目结构。老输出（无 kind）按选择题处理，保持兼容。"""
+    if not isinstance(result, dict) or not isinstance(result.get("question"), str) or not result["question"].strip():
         raise HTTPException(502, error_detail)
-    return {
+    kind = result.get("kind", "choice")
+    if kind not in QUESTION_KINDS:
+        kind = "choice"
+    explanation = result.get("explanation")
+    if not isinstance(explanation, str):
+        raise HTTPException(502, error_detail)
+    base = {
+        "kind": kind,
         "question": result["question"].strip(),
-        "options": [option.strip() for option in options],
-        "correct": result["correct"],
-        "explanation": result["explanation"].strip(),
+        "explanation": explanation.strip(),
         "sources": cited_sources(result.get("source_ids"), chunks),
     }
+    if kind in OBJECTIVE_KINDS:
+        options = result.get("options")
+        expected = 2 if kind == "truefalse" else 4
+        if kind == "truefalse":
+            options = ["正确", "错误"]
+        if (
+            not isinstance(options, list) or len(options) != expected
+            or any(not isinstance(option, str) or not option.strip() for option in options)
+            or len(set(options)) != expected
+            or type(result.get("correct")) is not int
+            or result["correct"] not in range(expected)
+        ):
+            raise HTTPException(502, error_detail)
+        return {**base, "options": [option.strip() for option in options],
+                "correct": result["correct"], "answer_text": None, "keywords": []}
+    # 主观题：参考答案文本 + 采分关键词
+    answer_text = result.get("answer_text")
+    keywords = result.get("keywords")
+    if not isinstance(answer_text, str) or not answer_text.strip():
+        raise HTTPException(502, error_detail)
+    if isinstance(keywords, str):
+        keywords = [part.strip() for part in re.split(r"[、,，;；\n]", keywords) if part.strip()]
+    clean_keywords = (
+        [str(k).strip() for k in keywords if isinstance(k, (str, int, float)) and str(k).strip()]
+        if isinstance(keywords, list) else []
+    )
+    return {**base, "options": [], "correct": None,
+            "answer_text": answer_text.strip(), "keywords": clean_keywords[:12]}
 
 
 def _verify_question(question: dict, instruction: str | None = None) -> None:
-    verification = model_json(
-        instruction or
-        '独立审核题目是否有唯一正确选项及标准答案是否受原文支持。返回 {"supported":true或false,"quote":"逐字原文","reason":"审核理由"}。存在歧义或资料不足则supported为false。',
-        {
-            "question": question["question"],
-            "options": question["options"],
-            "correct": question["correct"],
-            "sources": question["sources"],
-        },
-    )
+    """审核题目答案是否受原文支持；客观题额外核对唯一正确选项，主观题核对参考答案要点。"""
+    kind = question.get("kind", "choice")
+    if instruction is None:
+        instruction = (
+            '独立审核题目是否有唯一正确选项及标准答案是否受原文支持。返回 {"supported":true或false,"quote":"逐字原文","reason":"审核理由"}。存在歧义或资料不足则supported为false。'
+            if kind in OBJECTIVE_KINDS else
+            '独立审核题目的参考答案及采分要点是否受原文支持、是否准确。返回 {"supported":true或false,"quote":"逐字原文","reason":"审核理由"}。参考答案无原文依据或存在错误则supported为false。'
+        )
+    payload = {
+        "question": question["question"],
+        "kind": KIND_LABEL.get(kind, "选择题"),
+        "sources": question["sources"],
+    }
+    if kind in OBJECTIVE_KINDS:
+        payload.update({"options": question.get("options", []), "correct": question.get("correct")})
+    else:
+        payload.update({"answer_text": question.get("answer_text", ""), "keywords": question.get("keywords", [])})
+    verification = model_json(instruction, payload)
     quote = verification.get("quote")
     if (
         verification.get("supported") is not True
@@ -417,9 +503,21 @@ def _verify_question(question: dict, instruction: str | None = None) -> None:
 
 
 class ReviewGenerateInput(BaseModel):
-    file_ids: list[int] = Field(default_factory=list, max_length=8)
+    # 页面允许全选任意数量资料；后端去重后只处理前 8 份，不在入口处拦截。
+    file_ids: list[int] = Field(default_factory=list)
     topic: str = Field(default="", max_length=500)
     count: int = Field(default=5, ge=1, le=10)
+    kinds: list[str] | None = Field(default=None)  # 限定题型；None 表示混合全部题型
+
+    @field_validator("kinds")
+    @classmethod
+    def _check_kinds(cls, value):
+        if value is None:
+            return value
+        invalid = [k for k in value if k not in QUESTION_KINDS]
+        if invalid:
+            raise ValueError("不支持的题型：" + "、".join(invalid))
+        return value
 
 
 def _local_fallback_review(
@@ -437,8 +535,11 @@ def _local_fallback_review(
         practice = CoursePractice(
             course_id=course_id,
             question=item["question"],
+            kind=item.get("kind", "choice"),
             options=item["options"],
-            correct=item["correct"],
+            correct=item.get("correct"),
+            answer_text=item.get("answer_text"),
+            keywords=item.get("keywords", []),
             explanation=item["explanation"],
             sources=item["sources"],
             variant_of=None,
@@ -503,13 +604,19 @@ def generate_review_set(
             db, course_id, selected, payload,
             "未配置 DeepSeek，已用本地规则从资料原文生成填空题；配置 Key 后可生成更丰富的选择题。",
         )
+    # 混合题型：让模型按资料内容自动选择合适的题型，覆盖不同知识点、不重复。
+    allowed_kinds = list(payload.kinds) if getattr(payload, "kinds", None) else list(QUESTION_KINDS)
+    allowed_kinds = [k for k in allowed_kinds if k in QUESTION_KINDS] or ["choice"]
+    kind_rules = "；".join(f"{KIND_LABEL[k]}格式 {{{KIND_SCHEMA[k]}}}" for k in allowed_kinds)
     try:
         generated = model_json(
-            f'根据资料生成 {payload.count} 道期末复习选择题，覆盖不同知识点，题目之间不要重复。'
-            '返回 {"questions":[{"question":"题干","options":["A","B","C","D"],'
-            '"correct":0,"explanation":"解析与易混点","source_ids":[资料片段id]}]}。'
-            'correct 为 0-3 的整数，每道题必须有原文支持，资料不足时减少题目数量。',
-            {"topic": payload.topic or "期末重点", "count": payload.count, "sources": selected},
+            f'根据资料生成 {payload.count} 道期末复习题，覆盖不同知识点，题目之间不要重复。'
+            f'题型在 [{"/".join(KIND_LABEL[k] for k in allowed_kinds)}] 中按内容自动选择并尽量混合，'
+            f'每道用 kind 字段声明题型。各题型返回字段：{kind_rules}。'
+            '每题统一再带 "explanation":"解析与易混点","source_ids":[资料片段id]}。'
+            '每道题的答案必须有原文支持，资料不足时减少题目数量。',
+            {"topic": payload.topic or "期末重点", "count": payload.count,
+             "allowed_kinds": allowed_kinds, "sources": selected},
         )
     except HTTPException as error:
         return _local_fallback_review(
@@ -546,21 +653,22 @@ def generate_review_set(
             "大模型返回的题目结构不完整，已用本地规则从资料原文生成填空题。",
         )
 
+    def verify_item_payload(index: int, item: dict) -> dict:
+        row = {"index": index, "question": item["question"],
+               "kind": KIND_LABEL.get(item["kind"], "选择题"), "sources": item["sources"]}
+        if item["kind"] in OBJECTIVE_KINDS:
+            row.update({"options": item["options"], "correct": item["correct"]})
+        else:
+            row.update({"answer_text": item["answer_text"], "keywords": item["keywords"]})
+        return row
+
     try:
         verification = model_json(
-            '逐题独立审核：每题是否有唯一正确选项、标准答案是否受原文支持。'
+            '逐题独立审核：每题的标准答案是否受原文支持、是否准确。'
+            '客观题还须核对是否有唯一正确选项。'
             '返回 {"items":[{"index":0,"supported":true或false,"quote":"资料中逐字出现的原文（至少8字）","reason":"审核理由"}]}。'
             '必须按输入 items 的 index 一一返回；存在歧义或资料不足则 supported=false。',
-            {"items": [
-                {
-                    "index": index,
-                    "question": item["question"],
-                    "options": item["options"],
-                    "correct": item["correct"],
-                    "sources": item["sources"],
-                }
-                for index, item in enumerate(candidates)
-            ]},
+            {"items": [verify_item_payload(index, item) for index, item in enumerate(candidates)]},
         )
     except HTTPException as error:
         return _local_fallback_review(
@@ -594,8 +702,11 @@ def generate_review_set(
         practice = CoursePractice(
             course_id=course_id,
             question=item["question"],
+            kind=item["kind"],
             options=item["options"],
             correct=item["correct"],
+            answer_text=item["answer_text"],
+            keywords=item["keywords"],
             explanation=item["explanation"],
             sources=item["sources"],
             variant_of=None,
@@ -651,8 +762,11 @@ def generate_practice_variant(
         record = CoursePractice(
             course_id=course_id,
             question=item["question"],
+            kind=item.get("kind", getattr(practice, "kind", "choice") or "choice"),
             options=item["options"],
-            correct=item["correct"],
+            correct=item.get("correct"),
+            answer_text=item.get("answer_text"),
+            keywords=item.get("keywords", []),
             explanation=item["explanation"],
             sources=item["sources"],
             variant_of=practice.id,
@@ -679,21 +793,28 @@ def generate_practice_variant(
     if not llm.enabled():
         return local_variant()
     try:
+        variant_kind = getattr(practice, "kind", "choice") or "choice"
+        if variant_kind not in QUESTION_KINDS:
+            variant_kind = "choice"
         result = model_json(
-            '围绕原题考察的同一知识点，生成 1 道新的变式选择题：可以换情境、换问法或换干扰项，'
-            '但不要复述原题，且必须有唯一正确选项和原文依据。'
-            '返回 {"question":"题干","options":["A","B","C","D"],"correct":0,'
+            f'围绕原题考察的同一知识点，生成 1 道新的变式{KIND_LABEL[variant_kind]}：'
+            '可以换情境、换问法或换干扰项，但不要复述原题，且答案必须有原文依据。'
+            f'返回字段：{KIND_SCHEMA[variant_kind]},'
             '"explanation":"解析与易混点","source_ids":[资料片段id]}。',
             {
                 "original": {
                     "question": practice.question,
+                    "kind": KIND_LABEL.get(variant_kind, "选择题"),
                     "options": practice.options,
+                    "answer_text": getattr(practice, "answer_text", None),
                     "explanation": practice.explanation,
                 },
                 "sources": chunks,
             },
         )
         variant = _normalize_question(result, chunks, "变式题结构不完整，请重试")
+        if variant["kind"] != variant_kind:
+            variant["kind"] = variant_kind
         if re.sub(r"\s+", "", variant["question"]).lower() == re.sub(r"\s+", "", practice.question).lower():
             raise HTTPException(502, "变式题与原题重复")
         _verify_question(variant)
@@ -744,13 +865,22 @@ def export_practice(course_id: int, scope: str = "all", user: User = Depends(get
             continue
         if scope == "review" and mastery == "mastered":
             continue
-        answer_index = practice.correct
-        options = practice.options
+        kind = getattr(practice, "kind", "choice") or "choice"
+        options = practice.options or []
+        if kind in OBJECTIVE_KINDS and type(practice.correct) is int and 0 <= practice.correct < len(options):
+            answer_text = options[practice.correct]
+            answer_index = practice.correct
+        else:
+            answer_text = getattr(practice, "answer_text", "") or ""
+            answer_index = practice.correct
         items.append({
             "question": practice.question,
+            "kind": kind,
+            "kind_label": KIND_LABEL.get(kind, "选择题"),
             "options": options,
             "correct": answer_index,
-            "answer": options[answer_index] if isinstance(options, list) and 0 <= answer_index < len(options) else "",
+            "keywords": getattr(practice, "keywords", None) or [],
+            "answer": answer_text,
             "explanation": practice.explanation,
             "sources": practice.sources,
             "due": practice.due_date.isoformat(),
@@ -766,7 +896,8 @@ def export_practice(course_id: int, scope: str = "all", user: User = Depends(get
 
 
 class AttemptInput(BaseModel):
-    choice: int = Field(ge=0, le=3)
+    choice: int | None = Field(default=None, ge=0, le=3)  # 客观题选项索引；主观题可不传
+    answer: str = Field(default="", max_length=2000)  # 主观题文本作答
     confidence: int = Field(ge=1, le=3)
     used_hint: bool = False
     seconds: int = Field(ge=0, le=86400)
@@ -789,7 +920,8 @@ def _apply_attempt(course_id: int, practice_id: int, payload, db: Session) -> di
         PracticeAttempt.practice_id == practice_id, PracticeAttempt.request_id == payload.request_id))
     if previous:
         return previous.result
-    correct = payload.choice == practice.correct
+    kind = getattr(practice, "kind", "choice") or "choice"
+    correct, answer_value, hit_keywords = grade_answer(practice, payload.choice, payload.answer)
     independent = correct and not payload.used_hint and payload.confidence >= 2
     latest = db.scalar(select(PracticeAttempt).where(PracticeAttempt.practice_id == practice_id)
                        .order_by(PracticeAttempt.id.desc()))
@@ -797,10 +929,13 @@ def _apply_attempt(course_id: int, practice_id: int, payload, db: Session) -> di
     early = practice.due_date > date.today()
     interval = practice.interval if independent and (repeated_today or early) else min(30, max(2, practice.interval * 2)) if independent else 1
     due = practice.due_date if independent and (repeated_today or early) else date.today() + timedelta(days=interval)
-    result = {"correct": correct, "answer": practice.correct, "explanation": practice.explanation,
+    result = {"correct": correct, "answer": answer_value, "explanation": practice.explanation,
+              "kind": kind, "kind_label": KIND_LABEL.get(kind, "选择题"),
+              "hit_keywords": hit_keywords,
               "diagnosis": "独立答对，按间隔复习" if independent else "需要巩固，明日再练",
               "due": due.isoformat(), "interval": interval,
-              "choice": payload.choice, "confidence": payload.confidence,
+              "choice": payload.choice, "my_answer": payload.answer,
+              "confidence": payload.confidence,
               "used_hint": payload.used_hint, "seconds": payload.seconds}
     changed = db.execute(update(CoursePractice).where(CoursePractice.id == practice_id,
         CoursePractice.version == payload.version).values(version=payload.version + 1, interval=interval, due_date=due),
