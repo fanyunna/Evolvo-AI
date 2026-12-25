@@ -29,6 +29,36 @@ interface CramDoc {
 }
 
 const DEPTH_LABEL: Record<string, string> = { brief: '速览', standard: '标准', detailed: '详尽' }
+const SUPPORTED_CRAM = /\.(pdf|txt|docx|pptx)$/i
+const MAX_CRAM_FILES = 10
+const NOTE_CONTENT_LIMIT = 7600
+
+/** 把较长的重点文档按行拆成多段，每段不超过笔记接口 8000 字上限。 */
+function splitMarkdown(markdown: string, limit = NOTE_CONTENT_LIMIT): string[] {
+  const chunks: string[] = []
+  let current = ''
+  const pushLine = (line: string) => {
+    if (line.length > limit) {
+      if (current) { chunks.push(current); current = '' }
+      let rest = line
+      while (rest.length > limit) {
+        chunks.push(rest.slice(0, limit))
+        rest = rest.slice(limit)
+      }
+      current = rest
+      return
+    }
+    if (current && current.length + line.length + 1 > limit) {
+      chunks.push(current)
+      current = line
+    } else {
+      current = current ? current + '\n' + line : line
+    }
+  }
+  for (const line of markdown.split('\n')) pushLine(line)
+  if (current) chunks.push(current)
+  return chunks.length ? chunks : ['']
+}
 
 async function cramRequest(courseId: number, path: string, init: RequestInit = {}) {
   const headers: Record<string, string> = { Authorization: 'Bearer ' + getToken() }
@@ -144,13 +174,22 @@ export default function CramPage({ courseId }: { courseId: number }) {
     }).catch((error) => setMessage(error instanceof Error ? error.message : '资料加载失败'))
   }, [courseId])
 
+  const supportedFiles = files.filter((file) => SUPPORTED_CRAM.test(file.filename))
+  const unsupportedCount = files.length - supportedFiles.length
+
   const toggleFile = (id: number) => {
+    if (!selected.includes(id) && selected.length >= MAX_CRAM_FILES) {
+      setMessage(`最多选择 ${MAX_CRAM_FILES} 份资料`)
+      return
+    }
+    setMessage('')
     setSelected((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id])
   }
 
   const generate = async () => {
     if (busy) return
     if (!selected.length) { setMessage('请先勾选至少一份资料'); return }
+    if (selected.length > MAX_CRAM_FILES) { setMessage(`最多选择 ${MAX_CRAM_FILES} 份资料`); return }
     setBusy(true)
     setMessage('')
     setDoc(null)
@@ -171,13 +210,20 @@ export default function CramPage({ courseId }: { courseId: number }) {
   const saveToNotes = async () => {
     if (!doc || saving) return
     setSaving(true)
+    setMessage('')
     try {
-      const title = `${doc.course_name} · 突击复习重点（${doc.total_files} 份资料）`
-      await cramRequest(courseId, '/notes', {
-        method: 'POST',
-        body: JSON.stringify({ title, content: toMarkdown(doc), images: [] }),
-      })
-      toast('已存入「笔记感悟」，可在该标签页查看')
+      const baseTitle = `${doc.course_name} · 突击复习重点（${doc.total_files} 份资料）`
+      const parts = splitMarkdown(toMarkdown(doc))
+      for (let i = 0; i < parts.length; i += 1) {
+        const title = parts.length > 1 ? `${baseTitle}（${i + 1}/${parts.length}）` : baseTitle
+        await cramRequest(courseId, '/notes', {
+          method: 'POST',
+          body: JSON.stringify({ title, content: parts[i], images: [] }),
+        })
+      }
+      toast(parts.length > 1
+        ? `重点文档较长，已拆分为 ${parts.length} 篇笔记存入「笔记感悟」`
+        : '已存入「笔记感悟」，可在该标签页查看')
     } catch (error) {
       setMessage(error instanceof Error ? error.message : '保存失败')
     } finally {
@@ -194,19 +240,40 @@ export default function CramPage({ courseId }: { courseId: number }) {
 
       <div className="cram-grid">
         <section className="cram-panel">
-          <h3><Icon name="book" /> 选择资料 <span className="cram-count">已选 {selected.length}</span></h3>
-          {files.length === 0 ? (
-            <p className="cram-empty">还没有资料。请先在「资料库」上传 PDF、TXT、DOCX 或 PPTX。</p>
+          <h3><Icon name="book" /> 选择资料 <span className="cram-count">已选 {selected.length}/{MAX_CRAM_FILES}</span></h3>
+          {supportedFiles.length === 0 ? (
+            <p className="cram-empty">
+              {files.length > 0
+                ? `当前没有可用于划重点的资料（支持 PDF、TXT、DOCX、PPTX；另有 ${unsupportedCount} 个文件暂不支持）。`
+                : '还没有资料。请先在「资料库」上传 PDF、TXT、DOCX 或 PPTX。'}
+            </p>
           ) : (
-            <div className="cram-files">
-              {files.map((file) => (
-                <label key={file.id} className={`cram-file${selected.includes(file.id) ? ' checked' : ''}`}>
-                  <input type="checkbox" checked={selected.includes(file.id)} onChange={() => toggleFile(file.id)} />
-                  <span className="cram-file-name">{file.filename}</span>
-                  <small>{Math.max(1, Math.round(file.size / 1024))} KB</small>
-                </label>
-              ))}
-            </div>
+            <>
+              <div className="cram-files">
+                {supportedFiles.map((file) => {
+                  const checked = selected.includes(file.id)
+                  const blocked = !checked && selected.length >= MAX_CRAM_FILES
+                  return (
+                    <label key={file.id} className={`cram-file${checked ? ' checked' : ''}${blocked ? ' disabled' : ''}`}>
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        disabled={blocked}
+                        onChange={() => toggleFile(file.id)}
+                      />
+                      <span className="cram-file-name">{file.filename}</span>
+                      <small>{Math.max(1, Math.round(file.size / 1024))} KB</small>
+                    </label>
+                  )
+                })}
+              </div>
+              {unsupportedCount > 0 && (
+                <p className="cram-empty">另有 {unsupportedCount} 个文件暂不支持划重点（支持 PDF、TXT、DOCX、PPTX）。</p>
+              )}
+              {selected.length >= MAX_CRAM_FILES && (
+                <p className="cram-empty">已达到最多 {MAX_CRAM_FILES} 份资料的上限。</p>
+              )}
+            </>
           )}
           <div className="cram-field">
             <label htmlFor="cram-goal">突击目标 <span className="optional">选填</span></label>

@@ -31,7 +31,8 @@ def learning_backup(user, db):
         "records": rows(LearningRecord, select(LearningRecord).where(LearningRecord.course_id.in_(course_ids)),
                         ["id","course_id","kind","data","created_at"]),
         "practices": rows(CoursePractice, select(CoursePractice).where(CoursePractice.course_id.in_(course_ids)),
-                          ["id","course_id","question","options","correct","explanation","sources","due_date","interval","version"]),
+                          ["id","course_id","question","kind","options","correct","answer_text","keywords",
+                           "explanation","sources","due_date","interval","version","variant_of"]),
         "attempts": rows(PracticeAttempt, select(PracticeAttempt).where(PracticeAttempt.practice_id.in_([p.id for p in practices])),
                          ["id","practice_id","request_id","result","created_at"]),
         "schedules": rows(StudySchedule, select(StudySchedule).where(StudySchedule.user_id == user.id), ["id","data","created_at"]),
@@ -122,11 +123,36 @@ def restore_learning(section, user, db, legacy):
             row = db.get(LearningTurn, mapped("turns", item["id"]))
             if row.id in created.get("turns", set()):
                 row.sources = remap_json(item.get("sources", []))
+        pending_variants = []
         for item in section.get("practices", []):
-            restore("practices", CoursePractice, item["id"], {
+            kind = item.get("kind") if item.get("kind") in ("choice","truefalse","blank","short","experiment") else "choice"
+            options = item.get("options") if isinstance(item.get("options"), list) else []
+            keywords = item.get("keywords") if isinstance(item.get("keywords"), list) else []
+            record = restore("practices", CoursePractice, item["id"], {
                 "course_id": mapped("courses", item["course_id"]),
-                **{key: item[key] for key in ("question","options","correct","explanation","interval","version")},
-                "due_date": date.fromisoformat(item["due_date"]), "sources": remap_json(item["sources"])})
+                "question": item["question"],
+                "kind": kind,
+                "options": options,
+                "correct": item.get("correct"),
+                "answer_text": item.get("answer_text"),
+                "keywords": keywords,
+                "explanation": item["explanation"],
+                "interval": item.get("interval", 0),
+                "version": item.get("version", 0),
+                "due_date": date.fromisoformat(item["due_date"]),
+                "sources": remap_json(item.get("sources", [])),
+                "variant_of": None,
+            })
+            if item.get("variant_of") is not None:
+                try:
+                    pending_variants.append((record, int(item["variant_of"])))
+                except (TypeError, ValueError):
+                    pass
+        # 变式题的原题 id 在恢复后统一映射到新库中的目标题目 id。
+        for record, source_variant_of in pending_variants:
+            target_id = maps.get("practices", {}).get(source_variant_of)
+            if target_id is not None and target_id != record.id:
+                record.variant_of = target_id
         # 笔记依赖课程与练习：在 practices 恢复之后再重建 practice_id 映射。
         for item in section.get("notes", []):
             created_at = datetime.fromisoformat(item["created_at"])

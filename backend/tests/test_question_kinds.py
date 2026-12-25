@@ -13,7 +13,8 @@ import fitz
 temporary = tempfile.TemporaryDirectory()
 os.environ["EVOLVE_DB"] = str(Path(temporary.name) / "kinds.db")
 from backend.app.db import Base, engine, SessionLocal
-from backend.app.models import User, CoursePractice
+from sqlalchemy import select
+from backend.app.models import User, CoursePractice, CourseSpace
 from backend.app.api import create_course_space, CourseSpaceInput
 from backend.app.learning import add_course_file, AttachmentInput
 from backend.app.course_study import (
@@ -71,11 +72,15 @@ with SessionLocal() as db:
         p = make_practice(cid, user, kind, file_id, db)
         assert p["kind"] == kind, (kind, p)
         created[kind] = p
+        # 作答前的响应不泄露答案与采分关键词
+        assert "answer_text" not in p and "keywords" not in p, p
+        stored_practice = db.get(CoursePractice, p["id"])
+        assert stored_practice is not None
         if kind in ("choice", "truefalse"):
             assert len(p["options"]) >= 2  # 正确答案不对外暴露（防偷看），判分在 grade_answer 中验证
         else:
-            assert p["answer_text"] and isinstance(p["keywords"], list)
-    print("PASS 五种题型出题与字段结构")
+            assert stored_practice.answer_text and isinstance(stored_practice.keywords, list) and stored_practice.keywords
+    print("PASS 五种题型出题与字段结构（响应不泄露答案）")
 
     # 2. grade_answer 判分逻辑
     def load_practice(pid):
@@ -143,8 +148,31 @@ with SessionLocal() as db:
     # 6. 题库接口带 kind 字段
     listed = {p["question"]: p for p in list_practice(cid, user, db)}
     for kind in QUESTION_KINDS:
-        assert listed[GENERATED[kind]["question"]]["kind"] == kind
-    print("PASS 题库接口返回题型字段")
+        item = listed[GENERATED[kind]["question"]]
+        assert item["kind"] == kind
+        assert "answer_text" not in item and "keywords" not in item, item
+    print("PASS 题库接口返回题型字段且不泄露主观题答案")
+
+    # 7. 备份恢复保留题型、参考答案、采分关键词与变式题关联
+    from backend.app.learning_backup import learning_backup, restore_learning
+    backup = learning_backup(user, db)
+    restored_user = User(email="kinds-restored@test", name="restored", password_hash="test")
+    db.add(restored_user)
+    db.commit()
+    restore_learning(backup, restored_user, db, {"homeworks": [], "exams": []})
+    db.commit()
+    db.expire_all()
+    restored_course = db.scalar(select(CourseSpace).where(CourseSpace.user_id == restored_user.id))
+    restored = {
+        item.question: item for item in db.scalars(
+            select(CoursePractice).where(CoursePractice.course_id == restored_course.id)
+        ).all()
+    }
+    restored_blank = restored[GENERATED["blank"]["question"]]
+    assert restored_blank.kind == "blank"
+    assert restored_blank.answer_text == "梯度"
+    assert restored_blank.keywords == ["梯度", "负梯度"]
+    print("PASS 备份恢复保留多题型字段与参考答案")
 
 engine.dispose()
 import gc

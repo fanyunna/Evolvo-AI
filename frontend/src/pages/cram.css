@@ -11,6 +11,8 @@
 .cram-file{display:flex;align-items:center;gap:8px;padding:9px 10px;border:1px solid var(--line);border-radius:9px;cursor:pointer;font-size:12px;transition:border-color .15s,background .15s}
 .cram-file:hover{border-color:var(--violet)}
 .cram-file.checked{background:var(--violet-soft);border-color:var(--violet)}
+.cram-file.disabled{opacity:.45;cursor:not-allowed}
+.cram-file.disabled:hover{border-color:var(--line)}
 .cram-file input{accent-color:var(--violet)}
 .cram-file-name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .cram-file small{color:var(--ink-3);font-size:10px}

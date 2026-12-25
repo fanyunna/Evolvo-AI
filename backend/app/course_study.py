@@ -371,11 +371,10 @@ def grade_answer(practice, choice, answer: str) -> tuple[bool, object, list[str]
 
 
 def practice_data(practice):
+    """题库/出题响应中的题目元数据：不包含答案与采分关键词，避免作答前泄露。"""
     return {"id": practice.id, "question": practice.question, "options": practice.options,
             "kind": getattr(practice, "kind", "choice") or "choice",
             "kind_label": KIND_LABEL.get(getattr(practice, "kind", "choice"), "选择题"),
-            "answer_text": getattr(practice, "answer_text", None),
-            "keywords": getattr(practice, "keywords", None) or [],
             "sources": practice.sources, "due": practice.due_date.isoformat(), "version": practice.version,
             "variant_of": getattr(practice, "variant_of", None)}
 
@@ -413,10 +412,7 @@ def generate_practice(course_id: int, payload: SourceInput, user: User = Depends
         {"topic": payload.question, "kind": KIND_LABEL[kind], "sources": chunks})
     normalized = _normalize_question(result, chunks, "练习结构不完整，请重试")
     if normalized["kind"] != kind:
-        normalized["kind"] = kind
-        if kind == "truefalse":
-            normalized["options"] = ["正确", "错误"]
-            normalized["correct"] = result.get("correct") if type(result.get("correct")) is int and result["correct"] in (0, 1) else 0
+        raise HTTPException(502, "模型返回的题型与请求不一致，请重试")
     _verify_question(normalized)
     practice = CoursePractice(
         course_id=course_id, question=normalized["question"], kind=normalized["kind"],
@@ -471,8 +467,13 @@ def _normalize_question(result: dict, chunks: list[dict], error_detail: str) -> 
         [str(k).strip() for k in keywords if isinstance(k, (str, int, float)) and str(k).strip()]
         if isinstance(keywords, list) else []
     )
+    # 去重并保证至少有一个采分关键词，避免主观题因关键词为空而只能整句完全匹配。
+    clean_keywords = list(dict.fromkeys(clean_keywords))[:12]
+    if not clean_keywords:
+        derived = list(dict.fromkeys(_candidate_terms(answer_text)))[:8]
+        clean_keywords = derived or [answer_text.strip()[:30]]
     return {**base, "options": [], "correct": None,
-            "answer_text": answer_text.strip(), "keywords": clean_keywords[:12]}
+            "answer_text": answer_text.strip(), "keywords": clean_keywords}
 
 
 def _verify_question(question: dict, instruction: str | None = None) -> None:
@@ -641,6 +642,10 @@ def generate_review_set(
         except HTTPException as error:
             skipped.append({"question": str(item.get("question", ""))[:120] if isinstance(item, dict) else "", "reason": error.detail})
             continue
+        if normalized["kind"] not in allowed_kinds:
+            skipped.append({"question": normalized["question"][:120],
+                            "reason": f"题型不在所选范围（{KIND_LABEL.get(normalized['kind'], normalized['kind'])}）"})
+            continue
         key = re.sub(r"\s+", "", normalized["question"]).lower()
         if key in seen:
             skipped.append({"question": normalized["question"][:120], "reason": "与同批题目重复"})
@@ -781,21 +786,60 @@ def generate_practice_variant(
             "engine": "rule-based" if fallback else "deepseek",
         }
 
+    variant_kind = getattr(practice, "kind", "choice") or "choice"
+    if variant_kind not in QUESTION_KINDS:
+        variant_kind = "choice"
+
     def local_variant() -> dict:
-        local_items = [
-            item for item in local_review_items(chunks, 8, practice.question)
-            if re.sub(r"\s+", "", item["question"]).lower() != re.sub(r"\s+", "", practice.question).lower()
-        ]
-        if not local_items:
+        """无模型或模型失败时的本地变式题：按原题型生成可正常判分的合法题目。"""
+        norm_original = re.sub(r"\s+", "", practice.question).lower()
+        if variant_kind == "truefalse":
+            for chunk in chunks:
+                for sentence in _review_sentences(chunk):
+                    clean = sentence.strip()
+                    if len(clean) < 6 or re.sub(r"\s+", "", clean).lower() == norm_original:
+                        continue
+                    return save_variant({
+                        "kind": "truefalse", "question": clean[:400],
+                        "options": ["正确", "错误"], "correct": 0,
+                        "answer_text": None, "keywords": [],
+                        "explanation": f"原文：{clean}", "sources": [chunk],
+                    }, fallback=True)
             raise HTTPException(422, "资料句子太少，暂时无法生成变式题")
-        return save_variant(local_items[0], fallback=True)
+        if variant_kind == "choice":
+            local_items = [
+                item for item in local_review_items(chunks, 8, practice.question)
+                if re.sub(r"\s+", "", item["question"]).lower() != norm_original
+            ]
+            if not local_items:
+                raise HTTPException(422, "资料句子太少，暂时无法生成变式题")
+            item = dict(local_items[0])
+            item["kind"] = "choice"
+            return save_variant(item, fallback=True)
+        # 主观题（填空/简答/实验）：从原文挖空一句生成参考答案与采分关键词
+        for chunk in chunks:
+            for sentence in _review_sentences(chunk):
+                clean = sentence.strip()
+                if len(clean) < 8 or re.sub(r"\s+", "", clean).lower() == norm_original:
+                    continue
+                terms = [term for term in _candidate_terms(clean) if clean.count(term) == 1]
+                if not terms:
+                    continue
+                terms.sort(key=lambda term: (-len(term), term))
+                answer = terms[0]
+                blanked = clean.replace(answer, "____", 1)
+                question = (f"请根据资料补全下文：{blanked}" if variant_kind == "blank"
+                            else f"请根据资料回答：{blanked}")
+                return save_variant({
+                    "kind": variant_kind, "question": question[:500], "options": [], "correct": None,
+                    "answer_text": answer, "keywords": [answer],
+                    "explanation": f"原文：{clean}", "sources": [chunk],
+                }, fallback=True)
+        raise HTTPException(422, "资料句子太少，暂时无法生成变式题")
 
     if not llm.enabled():
         return local_variant()
     try:
-        variant_kind = getattr(practice, "kind", "choice") or "choice"
-        if variant_kind not in QUESTION_KINDS:
-            variant_kind = "choice"
         result = model_json(
             f'围绕原题考察的同一知识点，生成 1 道新的变式{KIND_LABEL[variant_kind]}：'
             '可以换情境、换问法或换干扰项，但不要复述原题，且答案必须有原文依据。'
@@ -814,7 +858,7 @@ def generate_practice_variant(
         )
         variant = _normalize_question(result, chunks, "变式题结构不完整，请重试")
         if variant["kind"] != variant_kind:
-            variant["kind"] = variant_kind
+            raise HTTPException(502, "变式题题型与原题不一致，请重试")
         if re.sub(r"\s+", "", variant["question"]).lower() == re.sub(r"\s+", "", practice.question).lower():
             raise HTTPException(502, "变式题与原题重复")
         _verify_question(variant)

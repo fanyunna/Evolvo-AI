@@ -55,7 +55,8 @@ def migrate():
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE plan_adjustments ADD COLUMN snapshot JSON"))
     if "course_practices" in tables:
-        cols = {c["name"] for c in insp.get_columns("course_practices")}
+        cols_info = {c["name"]: c for c in insp.get_columns("course_practices")}
+        cols = set(cols_info)
         if "variant_of" not in cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE course_practices ADD COLUMN variant_of INTEGER"))
@@ -70,6 +71,39 @@ def migrate():
         if "keywords" not in cols:
             with engine.begin() as conn:
                 conn.execute(text("ALTER TABLE course_practices ADD COLUMN keywords JSON NOT NULL DEFAULT '[]'"))
+        # 旧库的 correct 列是 NOT NULL；主观题 correct 为 NULL，SQLite 需重建表才能放宽约束。
+        if "correct" in cols_info and not cols_info["correct"].get("nullable", True):
+            with engine.begin() as conn:
+                conn.execute(text("""
+                    CREATE TABLE course_practices__new (
+                        id INTEGER NOT NULL PRIMARY KEY,
+                        course_id INTEGER NOT NULL,
+                        question TEXT NOT NULL,
+                        kind VARCHAR(16) NOT NULL DEFAULT 'choice',
+                        options JSON NOT NULL,
+                        correct INTEGER,
+                        answer_text TEXT,
+                        keywords JSON NOT NULL DEFAULT '[]',
+                        explanation TEXT NOT NULL,
+                        sources JSON NOT NULL,
+                        due_date DATE NOT NULL,
+                        interval INTEGER NOT NULL DEFAULT 0,
+                        version INTEGER NOT NULL DEFAULT 0,
+                        variant_of INTEGER
+                    )
+                """))
+                conn.execute(text("""
+                    INSERT INTO course_practices__new
+                        (id, course_id, question, kind, options, correct, answer_text, keywords,
+                         explanation, sources, due_date, interval, version, variant_of)
+                    SELECT id, course_id, question, COALESCE(kind, 'choice'), options, correct, answer_text,
+                           COALESCE(keywords, '[]'), explanation, sources, due_date, interval, version, variant_of
+                    FROM course_practices
+                """))
+                conn.execute(text("DROP TABLE course_practices"))
+                conn.execute(text("ALTER TABLE course_practices__new RENAME TO course_practices"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_course_practices_course_id ON course_practices (course_id)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_course_practices_variant_of ON course_practices (variant_of)"))
     if "course_notes" in tables:
         cols = {c["name"] for c in insp.get_columns("course_notes")}
         if "practice_id" not in cols:

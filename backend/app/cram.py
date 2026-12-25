@@ -11,14 +11,15 @@ from __future__ import annotations
 from collections import Counter
 
 from fastapi import Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .api import router, get_current_user, owned_course
 from .db import get_db
 from .models import User, LearningRecord
-from .course_study import passages, query_terms
+from .course_study import passages, query_terms, _file_signature
+from .rag import cached_passages
 from . import llm
 
 
@@ -26,6 +27,11 @@ class CramInput(BaseModel):
     file_ids: list[int] = Field(min_length=1, max_length=10)
     goal: str = Field(default="", max_length=200)
     depth: str = Field(default="standard")
+
+    @field_validator("file_ids")
+    @classmethod
+    def _dedupe_file_ids(cls, value: list[int]) -> list[int]:
+        return list(dict.fromkeys(value))
 
 
 def _validate_depth(depth: str) -> str:
@@ -103,11 +109,15 @@ def _ai_highlights(chunks: list[dict], filename: str, goal: str, depth: str) -> 
         if not title and not detail:
             continue
         page = item.get("page")
-        source = {"filename": filename, "page": page if isinstance(page, int) else None, "location": ""}
-        if isinstance(page, int):
+        match = None
+        if isinstance(page, int) and not isinstance(page, bool):
             match = next((c for c in chunks if c.get("page") == page), None)
-            if match:
-                source["location"] = match.get("location", "")
+        # 只保留能在原资料切片中找到的页码，避免模型给出不存在的出处页码。
+        source = {
+            "filename": filename,
+            "page": match.get("page") if match else None,
+            "location": (match.get("location", "") if match else ""),
+        }
         points.append({"title": title or "重点", "detail": detail, "source": source})
     return {
         "summary": str(data.get("summary", "")).strip(),
@@ -145,7 +155,8 @@ def generate_cram(course_id: int, payload: CramInput,
     used_engine = "ai"
     for file_id in payload.file_ids:
         filename = _filename(course_id, file_id, user, db)
-        chunks = passages(course_id, file_id, user, db)
+        chunks = cached_passages(course_id, file_id, user, db,
+                                 _file_signature(course_id, file_id, db), passages)
         if not chunks:
             raise HTTPException(422, f"资料《{filename}》没有可提炼的正文")
         result = None
