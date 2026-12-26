@@ -73,8 +73,8 @@ export const api = {
 
   me: () => request<Me>('/auth/me'),
 
-  updateProfile: (p: Omit<Profile, 'facts'>) =>
-    request<Profile>('/profile', { method: 'PUT', body: body(p) }),
+  updateProfile: (p: Partial<Omit<Profile, 'facts'>>) =>
+    request<Profile>('/profile', { method: 'PATCH', body: body(p) }),
 
   addFact: (key: string, value: string, source = '对话采集', confirmed = false) =>
     request<Fact>('/profile/facts', { method: 'POST', body: body({ key, value, source, confirmed }) }),
@@ -129,16 +129,20 @@ export const api = {
       method: 'POST', body: body({ keys, expected_version: expectedVersion }),
     }),
 
-  adjust: (goalId: number, keys: string[], expectedVersion?: number) =>
+  adjust: (goalId: number, preview: PlanPreview) =>
     request<Plan>(`/goals/${goalId}/plan/adjust`, {
-      method: 'POST', body: body({ keys, expected_version: expectedVersion }),
+      method: 'POST', body: body({
+        keys: preview.selected_keys,
+        expected_version: preview.current_version,
+        preview_token: preview.preview_token,
+      }),
     }),
 
-  patchTask: (taskId: number, patch: { status?: Task['status']; category?: string; locked?: boolean }) =>
+  patchTask: (taskId: number, patch: { goal_id?: number; status?: Task['status']; category?: string; locked?: boolean }) =>
     request<Task>(`/tasks/${taskId}`, { method: 'PATCH', body: body(patch) }),
 
-  submit: (taskId: number, content: string, fileName: string) =>
-    request<Task>(`/tasks/${taskId}/submit`, { method: 'POST', body: body({ content, file_name: fileName }) }),
+  submit: (taskId: number, goalId: number, content: string, fileName: string) =>
+    request<Task>(`/tasks/${taskId}/submit`, { method: 'POST', body: body({ goal_id: goalId, content, file_name: fileName }) }),
 
   analysis: (goalId?: number) =>
     request<AnalysisData>(`/analysis${goalId ? `?goal_id=${goalId}` : ''}`),
@@ -212,12 +216,12 @@ export const api = {
 
   exams: () => request<ExamData>('/exams'),
 
-  createExam: (data: { subject: string; title: string; exam_date: string; target_score: number; note?: string }) =>
+  createExam: (data: { subject: string; title: string; exam_date: string; target_score: number; actual_score?: number | null; request_id?: string; note?: string }) =>
     request<Exam>('/exams', { method: 'POST', body: body(data) }),
 
   updateExam: (id: number, patch: {
     subject?: string; title?: string; exam_date?: string;
-    target_score?: number; actual_score?: number; note?: string
+    target_score?: number; actual_score?: number | null; note?: string
   }) => request<Exam>(`/exams/${id}`, { method: 'PATCH', body: body(patch) }),
 
   deleteExam: (id: number) => request<{ ok: boolean }>(`/exams/${id}`, { method: 'DELETE' }),

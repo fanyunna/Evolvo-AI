@@ -10,10 +10,13 @@ export default function SettingsPage({ me, reload }: PageProps) {
   useEffect(() => {
     api.aiStatus().then(setAi).catch(() => setAi(null))
   }, [])
-  const [school, setSchool] = useState(me.profile.school)
-  const [major, setMajor] = useState(me.profile.major)
-  const [grade, setGrade] = useState(me.profile.grade)
-  const [hours, setHours] = useState(String(me.profile.weekly_hours))
+  // 未编辑的字段直接取最新档案，导入后即使页面未重新挂载也能同步。
+  const [draft, setDraft] = useState<Partial<Record<'school' | 'major' | 'grade' | 'hours', string>>>({})
+  const school = draft.school ?? me.profile.school
+  const major = draft.major ?? me.profile.major
+  const grade = draft.grade ?? me.profile.grade
+  const hours = draft.hours ?? String(me.profile.weekly_hours)
+  const [refreshFailed, setRefreshFailed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [theme, setThemeState] = useState<Theme>(getTheme())
   const fileRef = useRef<HTMLInputElement>(null)
@@ -55,35 +58,55 @@ export default function SettingsPage({ me, reload }: PageProps) {
 
   const importData = async (file: File) => {
     if (!window.confirm('导入会合并备份里的数据（重复的自动跳过），确定继续吗？')) return
+    setBusy(true)
     try {
       const text = await file.text()
       const parsed = JSON.parse(text)
       const res = await api.restore(parsed)
       const n = res.imported
-      toast(`导入完成：目标 ${n.goals} · 作业 ${n.homeworks} · 考试 ${n.exams} · 日志 ${n.logs}`)
-      await reload()
+      setDraft({})
+      try {
+        await reload()
+        setRefreshFailed(false)
+      } catch {
+        setRefreshFailed(true)
+        toast('备份已导入，读取新档案失败。请刷新页面后再编辑')
+        return
+      }
+      const counts = [`目标 ${n.goals}`, `作业 ${n.homeworks}`, `考试 ${n.exams}`, `日志 ${n.logs}`]
+      if (n.updated) counts.push(`更新 ${n.updated}`)
+      if (n.conflicts) counts.push(`保留本地修改 ${n.conflicts}`)
+      toast(`导入完成 · ${counts.join(' · ')}`)
     } catch (e) {
       toast(e instanceof Error ? `导入失败：${e.message}` : '导入失败，请确认文件格式')
+    } finally {
+      setBusy(false)
     }
   }
 
   const save = async () => {
-    const w = parseInt(hours, 10)
-    if (!Number.isFinite(w) || w < 1 || w > 60) {
+    const w = Number(hours)
+    if (!Number.isInteger(w) || w < 1 || w > 60) {
       toast('每周投入需在 1–60 小时之间')
       return
     }
     setBusy(true)
     try {
-      await api.updateProfile({
-        school,
-        major,
-        grade,
-        skills: me.profile.skills,
-        interests: me.profile.interests,
-        weekly_hours: w,
-      })
-      await reload()
+      const changes = {
+        ...(school !== me.profile.school && { school }),
+        ...(major !== me.profile.major && { major }),
+        ...(grade !== me.profile.grade && { grade }),
+        ...(w !== me.profile.weekly_hours && { weekly_hours: w }),
+      }
+      if (Object.keys(changes).length) await api.updateProfile(changes)
+      try {
+        await reload()
+      } catch {
+        setRefreshFailed(true)
+        toast('读取最新档案失败，请刷新页面后再编辑')
+        return
+      }
+      setDraft({})
       toast('已保存')
     } catch {
       toast('保存失败')
@@ -115,24 +138,25 @@ export default function SettingsPage({ me, reload }: PageProps) {
           <div className="form-row">
             <div className="field">
               <label>学校</label>
-              <input className="input" value={school} onChange={(e) => setSchool(e.target.value)} />
+              <input className="input" disabled={busy} value={school} onChange={(e) => setDraft({ ...draft, school: e.target.value })} />
             </div>
             <div className="field">
               <label>专业</label>
-              <input className="input" value={major} onChange={(e) => setMajor(e.target.value)} />
+              <input className="input" disabled={busy} value={major} onChange={(e) => setDraft({ ...draft, major: e.target.value })} />
             </div>
           </div>
           <div className="form-row">
             <div className="field">
               <label>年级</label>
-              <input className="input" value={grade} onChange={(e) => setGrade(e.target.value)} />
+              <input className="input" disabled={busy} value={grade} onChange={(e) => setDraft({ ...draft, grade: e.target.value })} />
             </div>
             <div className="field">
               <label>每周可投入（小时）</label>
-              <input className="input" type="number" value={hours} onChange={(e) => setHours(e.target.value)} />
+              <input className="input" type="number" disabled={busy} value={hours} onChange={(e) => setDraft({ ...draft, hours: e.target.value })} />
             </div>
           </div>
-          <button className="btn btn-primary" onClick={save} disabled={busy}>
+          {refreshFailed && <p role="alert">读取最新档案失败，请刷新页面后再保存档案。</p>}
+          <button className="btn btn-primary" onClick={save} disabled={busy || refreshFailed}>
             {busy ? '保存中…' : '保存'}
           </button>
         </div>
@@ -184,11 +208,11 @@ export default function SettingsPage({ me, reload }: PageProps) {
           </div>
           <p className="muted" style={{ lineHeight: 1.8, fontSize: 12, marginBottom: 12 }}>
             导出当前账号的学习数据（目标、课程文件、作业、考试、练习记录、词书与掌握进度），换机器或重装后导入即可恢复。
-            导入按标题+日期去重，重复导入不会产生副本，也不会覆盖现有数据。
+            导入时会合并记录，保留已有学习进度。旧版备份可能缺少唯一编号，请核对同名条目。
           </p>
           <div style={{ display: 'flex', gap: 9, flexWrap: 'wrap' }}>
             <button className="btn btn-ghost" onClick={exportData}>导出备份</button>
-            <button className="btn btn-ghost" onClick={() => fileRef.current?.click()}>导入备份</button>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => fileRef.current?.click()}>导入备份</button>
             <input
               ref={fileRef} type="file" accept="application/json,.json" style={{ display: 'none' }}
               onChange={(e) => {

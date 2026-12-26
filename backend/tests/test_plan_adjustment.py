@@ -8,9 +8,10 @@ from fastapi import HTTPException
 
 temporary = tempfile.TemporaryDirectory()
 os.environ["EVOLVE_DB"] = str(pathlib.Path(temporary.name) / "plan-adjust.db")
+os.environ["DEEPSEEK_API_KEY"] = ""
 
 from backend.app.db import Base, SessionLocal, engine
-from backend.app.models import User, UserProfile
+from backend.app.models import Goal, Milestone, Task, User, UserProfile
 from backend.app.schemas import AdjustIn, GoalIn, TaskPatch
 from backend.app.api import (
     adjust_plan,
@@ -31,6 +32,11 @@ def rejected(code, action):
         assert error.status_code == code, error
     else:
         raise AssertionError("expected rejection")
+
+
+def confirmation(preview):
+    return AdjustIn(keys=preview["selected_keys"], expected_version=preview["current_version"],
+                    preview_token=preview["preview_token"])
 
 
 with SessionLocal() as db:
@@ -60,7 +66,6 @@ with SessionLocal() as db:
     patch_task(movable_task["id"], TaskPatch(status="doing"), user, db)
     patch_task(locked_task["id"], TaskPatch(locked=True), user, db)
 
-    from backend.app.models import Task
     db.get(Task, movable_task["id"]).due_date = date.today() - timedelta(days=3)
     db.get(Task, locked_task["id"]).due_date = date.today() - timedelta(days=4)
     db.commit()
@@ -78,8 +83,9 @@ with SessionLocal() as db:
         goal["id"], AdjustIn(keys=["postpone"], expected_version=99), user, db,
     ))
 
-    applied = adjust_plan(goal["id"], AdjustIn(keys=["postpone"], expected_version=1), user, db)
+    applied = adjust_plan(goal["id"], confirmation(preview), user, db)
     assert applied["version"] == 2
+    rejected(409, lambda: adjust_plan(goal["id"], confirmation(preview), user, db))
     after_tasks = {task["id"]: task for milestone in applied["milestones"] for task in milestone["tasks"]}
     assert after_tasks[movable_task["id"]]["due"] > before["milestones"][0]["tasks"][1]["due"]
     assert after_tasks[locked_task["id"]]["due"] == before["milestones"][0]["tasks"][2]["due"]
@@ -94,6 +100,50 @@ with SessionLocal() as db:
 
     # 计划只向前调整：不再提供恢复旧版本接口，历史记录仅可读回看。
     assert not hasattr(__import__("backend.app.api", fromlist=["api"]), "restore_plan_version")
+
+    # 两个阶段均已开始且无进展，预览压缩 A。另一会话启动 A 的任务后不能改成压缩 B。
+    today = date.today()
+    gid = create_goal(GoalIn(title="计划压缩回归", deadline=today + timedelta(days=40)), user, db)["id"]
+    original = generate_plan(gid, user, db)
+    a, b = original["milestones"][:2]
+    for phase in (a, b):
+        db.get(Milestone, phase["id"]).start_date = today - timedelta(days=1)
+    db.commit()
+    request = AdjustIn(keys=["compress"], expected_version=1)
+    before = preview_plan_adjustment(gid, request, user, db)
+    assert [c["task_id"] for c in before["changes"]] == [a["tasks"][2]["id"]]
+    rejected(409, lambda: adjust_plan(gid, request, user, db))  # 旧客户端没有预览标识
+    cached = db.get(Task, a["tasks"][0]["id"])
+    with SessionLocal() as other:
+        patch_task(cached.id, TaskPatch(status="doing"), other.get(User, user.id), other)
+    rejected(409, lambda: adjust_plan(gid, confirmation(before), user, db))
+    unchanged = get_plan(gid, user, db)
+    assert unchanged["version"] == 1 and not unchanged["history"]
+    assert sum(len(m["tasks"]) for m in unchanged["milestones"]) == 12
+    after = preview_plan_adjustment(gid, request, user, db)
+    assert [c["task_id"] for c in after["changes"]] == [b["tasks"][2]["id"]]
+    applied = adjust_plan(gid, confirmation(after), user, db)
+    remaining = {t["id"] for m in applied["milestones"] for t in m["tasks"]}
+    assert remaining == {t["id"] for m in original["milestones"] for t in m["tasks"]} - {b["tasks"][2]["id"]}
+
+    # 短周期、不能整除阶段数、延迟到截止当日以及已经过期的目标。
+    for days in (1, 7, 14, 0, -1):
+        deadline = today + timedelta(days=days)
+        gid = create_goal(GoalIn(title="课程设计作品", deadline=max(deadline, today + timedelta(days=1))), user, db)["id"]
+        if days <= 0:
+            goal_row = db.get(Goal, gid)
+            goal_row.created_at = today - timedelta(days=7)
+            goal_row.deadline = deadline
+            db.commit()
+        if days < 0:
+            rejected(400, lambda: generate_plan(gid, user, db))
+            rejected(404, lambda: get_plan(gid, user, db))
+            continue
+        phases = generate_plan(gid, user, db)["milestones"]
+        assert len(phases) == 4 and sum(len(m["tasks"]) for m in phases) == 12
+        assert phases[0]["start"] == today.isoformat() and phases[-1]["end"] == deadline.isoformat()
+        assert all(today.isoformat() <= m["start"] <= t["due"] <= m["end"] <= deadline.isoformat()
+                   for m in phases for t in m["tasks"])
 
 engine.dispose()
 temporary.cleanup()

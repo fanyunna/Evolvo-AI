@@ -4,8 +4,7 @@ import { useState } from 'react'
 import type { PageProps } from '../App'
 import Icon from '../components/Icon'
 import { toast } from '../components/ui'
-import { api } from '../lib/api'
-import { saveWordBank } from '../lib/wordbank'
+import { api, ApiError } from '../lib/api'
 
 const SAMPLE =
   'The ubiquitous algorithm demonstrated remarkable resilience and efficiency. ' +
@@ -72,8 +71,8 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
       setActiveId(res.goal_id)
       toast(`${res.message} 已切到该目标`)
       go('board')
-    } catch {
-      toast('生成复习计划失败，请重试')
+    } catch (error) {
+      toast(error instanceof ApiError ? error.detail : '生成复习计划失败，请重试')
     } finally {
       setMakingPlan(false)
     }
@@ -124,7 +123,7 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
             </button>
           </div>
           <p className="muted" style={{ fontSize: 11, marginTop: 12, lineHeight: 1.75 }}>
-            规则说明：自动过滤 the / and 等常见虚词，按字母去重排序。当前不调用大模型，离线也能用、不消耗额度。
+            自动过滤 the、and 等常见虚词，保留 3–80 个字符的英文词条，去重后按字母排序。
           </p>
         </div>
 
@@ -157,8 +156,7 @@ export default function VocabPage({ go, setActiveId, reload }: PageProps) {
                 </button>
               </div>
               <p className="muted" style={{ fontSize: 11, marginTop: 10, lineHeight: 1.75 }}>
-                <b style={{ color: 'var(--violet)' }}>新功能：</b>点「生成 7 天复习计划」会把这些词按
-                1/2/4/7 天间隔排成复习任务，自动加入任务工作台——可用番茄钟专注完成，进度回流到成长分析。
+                生成计划后，全部生词会分组加入任务工作台，每组最多 50 词。系统会在 7 天内安排新学和间隔复习。
               </p>
               <a
                 className="btn btn-soft"

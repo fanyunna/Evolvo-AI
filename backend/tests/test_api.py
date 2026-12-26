@@ -91,6 +91,12 @@ def main() -> int:
         "skills": ["Python", "SQL"], "interests": ["AI"], "weekly_hours": 10,
     }, token=token)
     check("TC07 更新个人画像", status == 200 and body.get("weekly_hours") == 10, f"{status}")
+    status, body = call("PATCH", "/api/profile", {"major": "人工智能", "skills": ["Machine Learning"]}, token=token)
+    check("TC07a 修改专业和技能", status == 200 and body["major"] == "人工智能", f"{status}")
+    status, body = call("PATCH", "/api/profile", {"grade": "大四"}, token=token)
+    check("TC07b 仅改年级保留其他页保存的新值", status == 200 and body["grade"] == "大四"
+          and body["major"] == "人工智能" and body["skills"] == ["Machine Learning"]
+          and body["weekly_hours"] == 10, f"{status}")
 
     status, fact = call("POST", "/api/profile/facts",
                         {"key": "能力短板", "value": "缺少工程经验", "source": "AI 推断", "confirmed": False},
@@ -146,7 +152,13 @@ def main() -> int:
     check("TC18 获取计划调整建议", status == 200 and len(sug.get("items", [])) >= 1, f"{status}")
 
     keys = [i["key"] for i in sug.get("items", []) if i["key"] != "none"]
-    status, plan = call("POST", f"/api/goals/{gid}/plan/adjust", {"keys": keys or ["none"]}, token=token)
+    status, preview = call("POST", f"/api/goals/{gid}/plan/preview",
+                           {"keys": keys, "expected_version": 1}, token=token)
+    check("TC18a 预览返回确认标识", status == 200 and preview.get("preview_token"), f"{status}")
+    status, plan = call("POST", f"/api/goals/{gid}/plan/adjust", {
+        "keys": preview["selected_keys"], "expected_version": preview["current_version"],
+        "preview_token": preview["preview_token"],
+    }, token=token)
     check("TC19 应用调整后版本号递增", status == 200 and plan.get("version") == 2, f"{status}")
 
     status, plan = call("GET", f"/api/goals/{gid}/plan", token=token)

@@ -67,7 +67,7 @@ export default function RoadmapPage({ me, goals, activeId, go, reload }: PagePro
   const toggleLock = async (task: Task) => {
     setLocking(task.id)
     try {
-      await api.patchTask(task.id, { locked: !task.locked })
+      await api.patchTask(task.id, { goal_id: task.goal_id, locked: !task.locked })
       await load()
       toast(task.locked ? '已取消锁定，下次调整可以移动它' : '已锁定：调整计划时会保护这项任务')
     } catch (error) {
@@ -154,6 +154,7 @@ export default function RoadmapPage({ me, goals, activeId, go, reload }: PagePro
               goalId={activeId}
               plan={plan}
               weeklyHours={me.profile.weekly_hours}
+              onRefresh={load}
               onClose={() => setAdjusting(false)}
               onApplied={async () => {
                 await load()
@@ -282,12 +283,14 @@ function AdjustmentCenter({
   goalId,
   plan,
   weeklyHours,
+  onRefresh,
   onClose,
   onApplied,
 }: {
   goalId: number
   plan: Plan
   weeklyHours: number
+  onRefresh: () => Promise<void>
   onClose: () => void
   onApplied: () => Promise<void>
 }) {
@@ -313,18 +316,18 @@ function AdjustmentCenter({
       active = false
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [goalId, plan.version])
+  }, [goalId, plan])
 
   useEffect(() => {
+    setPreview(null)
+    setPreviewError('')
     if (!picked.length) {
-      setPreview(null)
-      setPreviewError('')
+      setPreviewing(false)
       return
     }
+    setPreviewing(true)
     let active = true
     const timer = window.setTimeout(() => {
-      setPreviewing(true)
-      setPreviewError('')
       api.previewAdjust(goalId, picked, plan.version).then((data) => {
         if (active) setPreview(data)
       }).catch((error) => {
@@ -343,6 +346,7 @@ function AdjustmentCenter({
 
   const toggle = (item: Suggestion) => {
     if (item.key === 'none') return
+    setPreview(null)
     setPicked((previous) => (
       previous.includes(item.key) ? previous.filter((key) => key !== item.key) : [...previous, item.key]
     ))
@@ -352,7 +356,7 @@ function AdjustmentCenter({
     if (!preview?.can_apply || busy) return
     setBusy(true)
     try {
-      await api.adjust(goalId, picked, plan.version)
+      await api.adjust(goalId, preview)
       await onApplied()
     } catch (error) {
       setPreviewError(error instanceof ApiError ? error.detail : '应用调整失败，请重试')
@@ -371,7 +375,7 @@ function AdjustmentCenter({
         <div>
           <span className="study-kicker">ADJUSTMENT CENTER · 计划调整中心</span>
           <h2>先选动作，再看影响，最后确认</h2>
-          <p>预览阶段不会修改计划。已完成任务和锁定任务始终保留；确认后只向前调整并记录本次变更，不提供回退旧版本。</p>
+          <p>预览阶段不会修改计划。压缩会保留有完成记录或成果的任务，包括重新打开的任务。调整记录可查看，确认后无法回退。</p>
         </div>
         <button className="btn btn-sm btn-ghost" onClick={onClose}>收起</button>
       </div>
@@ -401,7 +405,7 @@ function AdjustmentCenter({
                     <input
                       type="checkbox"
                       checked={on}
-                      disabled={isNone}
+                      disabled={isNone || busy}
                       onChange={() => toggle(item)}
                     />
                     <div>
@@ -423,7 +427,10 @@ function AdjustmentCenter({
             {previewing ? (
               <div className="adjust-preview-loading"><Skeleton lines={4} /></div>
             ) : previewError ? (
-              <div className="adjust-empty warn">{previewError}</div>
+              <div className="adjust-empty warn">
+                {previewError}
+                <button className="btn btn-sm btn-ghost" onClick={() => void onRefresh()}>刷新计划并重新预览</button>
+              </div>
             ) : !picked.length ? (
               <div className="adjust-empty">先在左侧选择至少一个调整动作。</div>
             ) : preview && summary ? (
@@ -451,7 +458,7 @@ function AdjustmentCenter({
 
                 {preview.changes.length > 0 ? (
                   <div className="adjust-change-list">
-                    {preview.changes.slice(0, 8).map((change) => (
+                    {preview.changes.map((change) => (
                       <div className="adjust-change-row" key={`${change.task_id}-${change.type}`}>
                         <b>{change.title}</b>
                         <small>{change.milestone} · {change.reason}</small>
@@ -469,7 +476,6 @@ function AdjustmentCenter({
                         </div>
                       </div>
                     ))}
-                    {preview.changes.length > 8 && <p className="muted">还有 {preview.changes.length - 8} 项变化，应用后可在路线中查看。</p>}
                   </div>
                 ) : (
                   <div className="adjust-empty">这些动作没有产生任务级变化。</div>

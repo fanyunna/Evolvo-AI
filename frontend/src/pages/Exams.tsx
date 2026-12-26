@@ -10,6 +10,7 @@ const SUBJECTS = ['高等数学', '线性代数', '概率论', '大学英语', '
 type Tab = 'upcoming' | 'scored' | 'all'
 interface FormState {
   id: number | null
+  request_id?: string
   subject: string
   title: string
   exam_date: string
@@ -17,7 +18,8 @@ interface FormState {
   actual_score: string
   note: string
 }
-const EMPTY: FormState = { id: null, subject: '', title: '', exam_date: todayISO(), target_score: '85', actual_score: '', note: '' }
+const validScore = (value: string) =>
+  value.trim() !== '' && Number.isInteger(Number(value)) && Number(value) >= 0 && Number(value) <= 100
 
 export default function ExamsPage({ go }: PageProps) {
   const [data, setData] = useState<ExamData | null>(null)
@@ -43,35 +45,40 @@ export default function ExamsPage({ go }: PageProps) {
 
   const s = data?.summary
 
-  const openNew = () => setForm({ ...EMPTY })
+  const openNew = () => setForm({
+    id: null, request_id: crypto.randomUUID(), subject: '', title: '', exam_date: todayISO(),
+    target_score: '85', actual_score: '', note: '',
+  })
   const openEdit = (e: Exam) => setForm({
     id: e.id, subject: e.subject, title: e.title, exam_date: e.exam_date,
     target_score: String(e.target_score), actual_score: e.actual_score === null ? '' : String(e.actual_score), note: e.note,
   })
 
   const save = async () => {
-    if (!form) return
+    if (!form || saving) return
     if (!form.title.trim()) return toast('请填写考试名称')
+    if (!form.exam_date) return toast('请填写考试日期')
+    if (!validScore(form.target_score) || (form.actual_score !== '' && !validScore(form.actual_score))) {
+      return toast('考试分数需为 0 至 100 的整数')
+    }
     setSaving(true)
     try {
       const payload = {
-        subject: form.subject || '其他', title: form.title, exam_date: form.exam_date,
-        target_score: Number(form.target_score) || 0,
+        subject: form.subject.trim() || '其他', title: form.title.trim(), exam_date: form.exam_date,
+        target_score: Number(form.target_score),
         note: form.note,
       }
+      const actual = form.actual_score === '' ? null : Number(form.actual_score)
       if (form.id) {
-        await api.updateExam(form.id, {
-          ...payload,
-          actual_score: form.actual_score === '' ? undefined : Number(form.actual_score),
-        })
+        const before = data?.items.find((exam) => exam.id === form.id)
+        const changes = Object.fromEntries(Object.entries(payload).filter(
+          ([key, value]) => before?.[key as keyof Exam] !== value,
+        ))
+        await api.updateExam(form.id, { ...changes, actual_score: actual === before?.actual_score ? undefined : actual })
         toast('考试信息已更新')
       } else {
-        const created = await api.createExam(payload)
-        toast('考试已添加，倒计时开始')
-        if (form.actual_score !== '') {
-          const res = await api.updateExam(created.id, { actual_score: Number(form.actual_score) })
-          if (res.points_earned) toast(`成绩已记录 +${res.points_earned} 积分`)
-        }
+        const created = await api.createExam({ ...payload, actual_score: actual, request_id: form.request_id })
+        toast(created.points_earned ? `成绩已记录 +${created.points_earned} 积分` : '考试已保存')
       }
       setForm(null)
       await load()
@@ -172,10 +179,10 @@ export default function ExamsPage({ go }: PageProps) {
         <Modal
           title={form.id ? '编辑考试' : '添加考试'}
           subtitle="设一个目标分，考后回来填实际分"
-          onClose={() => setForm(null)}
+          onClose={() => { if (!saving) setForm(null) }}
           footer={
             <>
-              <button className="btn btn-ghost" onClick={() => setForm(null)}>取消</button>
+              <button className="btn btn-ghost" disabled={saving} onClick={() => setForm(null)}>取消</button>
               <button className="btn btn-primary" onClick={save} disabled={saving}><Icon name="check" /> {saving ? '保存中…' : '保存'}</button>
             </>
           }
@@ -183,35 +190,35 @@ export default function ExamsPage({ go }: PageProps) {
           <div className="stack" style={{ gap: 14 }}>
             <div>
               <label className="field-label">科目</label>
-              <input className="input" list="ex-subjects" value={form.subject}
+              <input disabled={saving} className="input" list="ex-subjects" value={form.subject}
                 onChange={(e) => setForm({ ...form, subject: e.target.value })} placeholder="如：高等数学" />
               <datalist id="ex-subjects">{SUBJECTS.map((x) => <option key={x} value={x} />)}</datalist>
             </div>
             <div>
               <label className="field-label">考试名称</label>
-              <input className="input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })}
+              <input disabled={saving} className="input" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })}
                 placeholder="如：高等数学期中考试" />
             </div>
             <div className="hw-form-row">
               <div>
                 <label className="field-label">考试日期</label>
-                <input className="input" type="date" value={form.exam_date}
+                <input disabled={saving} className="input" type="date" value={form.exam_date}
                   onChange={(e) => setForm({ ...form, exam_date: e.target.value })} />
               </div>
               <div>
                 <label className="field-label">目标分</label>
-                <input className="input" type="number" min={0} max={100} value={form.target_score}
+                <input disabled={saving} className="input" type="number" min={0} max={100} value={form.target_score}
                   onChange={(e) => setForm({ ...form, target_score: e.target.value })} />
               </div>
             </div>
             <div>
-              <label className="field-label">实际分（考完再填，可留空）</label>
-              <input className="input" type="number" min={0} max={100} value={form.actual_score}
+              <label className="field-label">实际分（0–100 的整数，留空清除成绩）</label>
+              <input disabled={saving} className="input" type="number" min={0} max={100} value={form.actual_score}
                 onChange={(e) => setForm({ ...form, actual_score: e.target.value })} placeholder="留空表示还没考" />
             </div>
             <div>
               <label className="field-label">备注（可选）</label>
-              <textarea className="textarea" rows={2} value={form.note}
+              <textarea disabled={saving} className="textarea" rows={2} value={form.note}
                 onChange={(e) => setForm({ ...form, note: e.target.value })} placeholder="复习重点、考试范围…" />
             </div>
           </div>

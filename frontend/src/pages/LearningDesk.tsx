@@ -5,6 +5,9 @@ import { getToken } from '../lib/api'
 type Kind = 'evidence' | 'mistake' | 'summary' | 'exam' | 'task'
 interface Entry {
   id?: number
+  request_id?: string
+  revision?: string
+  result?: string
   kind: Kind
   title: string
   content: string
@@ -25,13 +28,14 @@ const labels: Record<Kind, string> = {
 }
 const today = () => { const now = new Date(); return [now.getFullYear(), String(now.getMonth() + 1).padStart(2, '0'), String(now.getDate()).padStart(2, '0')].join('-') }
 function blank(): Entry {
-  return { kind: 'evidence', title: '', content: '', source_turn_id: null,
+  return { request_id: crypto.randomUUID().replace(/-/g, ''), kind: 'evidence', title: '', content: '', source_turn_id: null,
     status: 'pending', error_type: '待确认', due: today(), minutes: 25 }
 }
 export default function LearningDesk({ courseId }: { courseId: number }) {
   const [entries, setEntries] = useState<Entry[]>([])
   const [turns, setTurns] = useState<{ id: number; question: string }[]>([])
   const [draft, setDraft] = useState<Entry>(blank)
+  const [original, setOriginal] = useState<Entry | null>(null)
   const [scope, setScope] = useState('')
   const [style, setStyle] = useState('简明解释')
   const [generated, setGenerated] = useState('')
@@ -52,10 +56,21 @@ export default function LearningDesk({ courseId }: { courseId: number }) {
     return result
   }
   const root = '/api/courses/' + courseId
-  async function load() {
+  async function load(updatedId?: number) {
     const [records, history] = await Promise.all([request(root + '/records'), request(root + '/turns')])
     setEntries(records)
     setTurns(history)
+    // 本页复习或结算后同步服务端状态，保留正在编写的标题和正文。
+    if (updatedId && original?.id === updatedId) {
+      const updated: Entry | undefined = records.find((item: Entry) => item.id === updatedId)
+      if (updated) {
+        setOriginal(updated)
+        setDraft(current => current.id !== updatedId ? current : {
+          ...current, status: updated.status, due: updated.due, result: updated.result,
+          kind: updated.result ? updated.kind : current.kind, revision: updated.revision,
+        })
+      }
+    }
   }
   useEffect(() => {
     const refresh = () => load().catch(error => setMessage(error.message))
@@ -78,12 +93,24 @@ export default function LearningDesk({ courseId }: { courseId: number }) {
   }
   async function save(event: React.FormEvent) {
     event.preventDefault()
+    if (busy || !draft.title.trim()) return
     await run(async () => {
-      await request(root + '/records' + (draft.id ? '/' + draft.id : ''), draft.id ? 'PUT' : 'POST', draft)
-      await load()
+      const fields = ['content', 'source_turn_id', 'status', 'error_type', 'due', 'minutes'] as const
+      const payload = original && draft.id === original.id ? {
+        kind: draft.kind, title: draft.title, revision: original.revision,
+        ...Object.fromEntries(fields.filter(key => draft[key] !== original[key]).map(key => [key, draft[key]])),
+      } : draft
+      const saved: Entry = await request(root + '/records' + (draft.id ? '/' + draft.id : ''), draft.id ? 'PUT' : 'POST', payload)
+      setEntries(current => [saved, ...current.filter(entry => entry.id !== saved.id)])
       setDraft(blank())
+      setOriginal(null)
       setSchedule(null)
-      setMessage('记录已保存')
+      try {
+        await load()
+        setMessage('记录已保存')
+      } catch {
+        setMessage('记录已保存，列表刷新失败。请刷新页面，无需再次提交')
+      }
     })
   }
   return <section className="learning-desk">
@@ -93,26 +120,26 @@ export default function LearningDesk({ courseId }: { courseId: number }) {
       <p>已记录独立完成 {entries.filter(entry => entry.status === 'independent').length} 项，需要提示 {entries.filter(entry => entry.status === 'assisted').length} 项。把错题、证据和任务沉淀下来，系统会按截止日安排未来七天。</p>
     </div>
     <form onSubmit={save} className="learning-form">
-      <label>记录类型<select value={draft.kind} onChange={event => setDraft({ ...draft, kind: event.target.value as Kind })}>
+      <label>记录类型<select value={draft.kind} disabled={busy || !!draft.result} onChange={event => setDraft({ ...draft, kind: event.target.value as Kind })}>
         {Object.entries(labels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select></label>
-      <label>标题<input required maxLength={300} value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })} /></label>
-      <label>作答、判断依据或下次学习起点<textarea maxLength={8000} rows={4} value={draft.content} onChange={event => setDraft({ ...draft, content: event.target.value })} /></label>
-      <label>关联辅导记录<select value={draft.source_turn_id ?? ''} onChange={event => setDraft({ ...draft, source_turn_id: event.target.value ? Number(event.target.value) : null })}>
+      <label>标题<input disabled={busy} required maxLength={300} value={draft.title} onChange={event => setDraft({ ...draft, title: event.target.value })} /></label>
+      <label>作答、判断依据或下次学习起点<textarea disabled={busy} maxLength={8000} rows={4} value={draft.content} onChange={event => setDraft({ ...draft, content: event.target.value })} /></label>
+      <label>关联辅导记录<select disabled={busy} value={draft.source_turn_id ?? ''} onChange={event => setDraft({ ...draft, source_turn_id: event.target.value ? Number(event.target.value) : null })}>
         <option value="">自行记录</option>
         {turns.map(turn => <option key={turn.id} value={turn.id}>{turn.id} · {turn.question}</option>)}
       </select></label>
-      <label>当前情况<select value={draft.status} onChange={event => setDraft({ ...draft, status: event.target.value })}>
+      <label>当前情况<select value={draft.status} disabled={busy || !!draft.result} onChange={event => setDraft({ ...draft, status: event.target.value })}>
         <option value="pending">待检查</option><option value="independent">独立完成</option>
         <option value="assisted">需要提示</option><option value="done">已结束</option>
       </select></label>
-      {draft.kind === 'mistake' && <label>错误原因<select value={draft.error_type} onChange={event => setDraft({ ...draft, error_type: event.target.value })}>
+      {draft.kind === 'mistake' && <label>错误原因<select disabled={busy} value={draft.error_type} onChange={event => setDraft({ ...draft, error_type: event.target.value })}>
         {['待确认', '概念混淆', '条件漏读', '计算失误', '方法不会'].map(value => <option key={value}>{value}</option>)}
       </select></label>}
-      <label>复习或截止日期<input type="date" required value={draft.due} onChange={event => setDraft({ ...draft, due: event.target.value })} /></label>
-      <label>预计分钟<input type="number" min={5} max={480} required value={draft.minutes} onChange={event => setDraft({ ...draft, minutes: Number(event.target.value) })} /></label>
+      <label>复习或截止日期<input disabled={busy} type="date" required value={draft.due} onChange={event => setDraft({ ...draft, due: event.target.value })} /></label>
+      <label>预计分钟<input disabled={busy} type="number" min={5} max={480} required value={draft.minutes} onChange={event => setDraft({ ...draft, minutes: Number(event.target.value) })} /></label>
       <div><button disabled={busy || !draft.title.trim()}>保存记录</button>
-        <button type="button" disabled={busy} onClick={() => setDraft(blank())}>新建记录</button></div>
+        <button type="button" disabled={busy} onClick={() => { setDraft(blank()); setOriginal(null) }}>新建记录</button></div>
     </form>
     {entries.map(entry => <article key={entry.id} className="learning-entry">
       <h3>{labels[entry.kind]} · {entry.title}</h3>
@@ -125,8 +152,9 @@ export default function LearningDesk({ courseId }: { courseId: number }) {
           onChange={event => setReviewNotes({ ...reviewNotes, [entry.id!]: event.target.value })} /></label>
         {([['forgot', '仍然不会'], ['assisted', '提示后完成'], ['independent', '独立完成']] as const).map(([result, label]) =>
           <button key={result} disabled={busy} onClick={() => run(async () => {
-            await request(root + '/records/' + entry.id + '/review', 'POST', { result, note: reviewNotes[entry.id!] || '' })
-            await load()
+            await request(root + '/records/' + entry.id + '/review', 'POST', { result, revision: entry.revision, note: reviewNotes[entry.id!] || '' })
+            await load(entry.id)
+            setSchedule(null)
           })}>{label}</button>)}
         <details><summary>复习依据与历史</summary>{entry.reviews?.map((review, index) => <p key={index}>{review.date} · {review.result} · {review.note}</p>)}</details>
       </>}
@@ -134,24 +162,25 @@ export default function LearningDesk({ courseId }: { courseId: number }) {
         event.preventDefault()
         const form = new FormData(event.currentTarget)
         run(async () => {
-          await request(root + '/records/' + entry.id + '/finish', 'POST', {
-            result: form.get('result'), note: form.get('note'),
+          const saved = await request(root + '/records/' + entry.id + '/finish', 'POST', {
+            result: form.get('result'), note: form.get('note'), revision: entry.revision,
           })
-          await load()
+          await load(entry.id)
           setSchedule(null)
           window.dispatchEvent(new Event('learning-updated'))
-          setMessage('学习已完成，证据、复习安排和课程进度已同步')
+          setMessage(saved.already_finished ? '该任务已结算，已刷新记录' : '学习已完成，证据、复习安排和课程进度已同步')
         })
       }} className="learning-form">
         <label>本次完成情况<select name="result"><option value="independent">独立完成</option><option value="assisted">提示后完成</option><option value="forgot">仍需巩固</option></select></label>
         <label>成果和下次需要注意的内容<textarea name="note" required maxLength={4000} /></label>
         <button disabled={busy}>确认学习结果并同步</button>
       </form>}
-      <div><button disabled={busy} onClick={() => setDraft({ ...entry })}>编辑</button>
+      <div><button disabled={busy} onClick={() => { setOriginal(entry); setDraft({ ...entry }) }}>编辑</button>
         <button disabled={busy} onClick={() => {
           if (window.confirm('删除这条学习记录？')) run(async () => {
-            await request(root + '/records/' + entry.id, 'DELETE')
-            if (draft.id === entry.id) setDraft(blank())
+            const query = entry.revision ? '?revision=' + encodeURIComponent(entry.revision) : ''
+            await request(root + '/records/' + entry.id + query, 'DELETE')
+            if (draft.id === entry.id) { setDraft(blank()); setOriginal(null) }
             await load()
           })
         }}>删除记录</button></div>
@@ -172,6 +201,7 @@ export default function LearningDesk({ courseId }: { courseId: number }) {
       {generated && <>
         <label>核对和编辑草稿<textarea rows={10} maxLength={8000} value={generated} onChange={event => setGenerated(event.target.value)} /></label>
         <button disabled={busy || !generated.trim()} onClick={() => {
+          setOriginal(null)
           setDraft({ ...blank(), kind: action === 'exam' ? 'exam' : 'summary', title: scope.slice(0, 300), content: generated })
           setMessage('草稿已放入记录表单，核对日期和内容后保存')
         }}>放入记录表单确认</button>

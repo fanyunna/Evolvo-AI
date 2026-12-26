@@ -662,8 +662,12 @@ export default function ProfilePage({ me, reload }: PageProps) {
           onClose={() => setEditing(false)}
           onSaved={async () => {
             setEditing(false)
-            await reload()
-            toast('画像已更新')
+            try {
+              await reload()
+              toast('画像已更新')
+            } catch {
+              toast('画像已保存，读取最新内容失败，请刷新页面')
+            }
           }}
         />
       )}
@@ -687,26 +691,32 @@ function EditProfile({
   const [interests, setInterests] = useState(profile.interests.join('、'))
   const [hours, setHours] = useState(String(profile.weekly_hours))
   const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [initial] = useState(profile)
 
-  const split = (v: string) => v.split(/[、,，\s]+/).filter(Boolean)
+  const split = (v: string) => v.split(/[、,，\n]+/).map(item => item.trim()).filter(Boolean)
 
   const save = async () => {
-    const w = parseInt(hours, 10)
-    if (!Number.isFinite(w) || w < 1 || w > 60) {
-      setError('每周投入需在 1–60 小时之间')
+    if (saving) return
+    const w = Number(hours)
+    if (!Number.isInteger(w) || w < 1 || w > 60) {
+      setError('每周投入需为 1–60 之间的整数')
       return
     }
+    setSaving(true)
     try {
-      await api.updateProfile({
-        school,
-        major,
-        grade,
-        skills: split(skills),
-        interests: split(interests),
-        weekly_hours: w,
-      })
+      const changes = {
+        ...(school !== initial.school && { school }),
+        ...(major !== initial.major && { major }),
+        ...(grade !== initial.grade && { grade }),
+        ...(skills !== initial.skills.join('、') && { skills: split(skills) }),
+        ...(interests !== initial.interests.join('、') && { interests: split(interests) }),
+        ...(w !== initial.weekly_hours && { weekly_hours: w }),
+      }
+      if (Object.keys(changes).length) await api.updateProfile(changes)
       onSaved()
     } catch {
+      setSaving(false)
       setError('保存失败，请重试')
     }
   }
@@ -715,13 +725,13 @@ function EditProfile({
     <Modal
       title="编辑个人画像"
       subtitle="改动会立即影响后续计划生成"
-      onClose={onClose}
+      onClose={() => { if (!saving) onClose() }}
       footer={
         <>
-          <button className="btn btn-ghost" onClick={onClose}>
+          <button className="btn btn-ghost" disabled={saving} onClick={onClose}>
             取消
           </button>
-          <button className="btn btn-primary" onClick={save}>
+          <button className="btn btn-primary" disabled={saving} onClick={save}>
             保存
           </button>
         </>
@@ -731,34 +741,34 @@ function EditProfile({
       <div className="form-row">
         <div className="field">
           <label>学校</label>
-          <input className="input" value={school} onChange={(e) => setSchool(e.target.value)} />
+          <input disabled={saving} className="input" value={school} onChange={(e) => setSchool(e.target.value)} />
         </div>
         <div className="field">
           <label>专业</label>
-          <input className="input" value={major} onChange={(e) => setMajor(e.target.value)} />
+          <input disabled={saving} className="input" value={major} onChange={(e) => setMajor(e.target.value)} />
         </div>
       </div>
       <div className="form-row">
         <div className="field">
           <label>年级</label>
-          <input className="input" value={grade} onChange={(e) => setGrade(e.target.value)} />
+          <input disabled={saving} className="input" value={grade} onChange={(e) => setGrade(e.target.value)} />
         </div>
         <div className="field">
           <label>每周可投入（小时）</label>
-          <input className="input" type="number" value={hours} onChange={(e) => setHours(e.target.value)} />
+          <input disabled={saving} className="input" type="number" value={hours} onChange={(e) => setHours(e.target.value)} />
         </div>
       </div>
       <div className="field">
         <label>
           已掌握技能 <span className="tip">用顿号分隔</span>
         </label>
-        <input className="input" value={skills} onChange={(e) => setSkills(e.target.value)} />
+        <input disabled={saving} className="input" value={skills} onChange={(e) => setSkills(e.target.value)} />
       </div>
       <div className="field">
         <label>
           兴趣方向 <span className="tip">用顿号分隔</span>
         </label>
-        <input className="input" value={interests} onChange={(e) => setInterests(e.target.value)} />
+        <input disabled={saving} className="input" value={interests} onChange={(e) => setInterests(e.target.value)} />
       </div>
     </Modal>
   )

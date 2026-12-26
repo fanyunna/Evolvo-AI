@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Hint, Modal, Skeleton, fmtDate, toast, todayISO } from '../components/ui'
 import Icon from '../components/Icon'
 import { getToken } from '../lib/api'
+import { submitPracticeBatches, type PracticeRequest } from '../lib/practiceBatches'
 import { revisionRequest } from './RevisionPanels'
 import PracticeNoteModal, { PracticeNoteThumbs, type PracticeNoteData } from './PracticeNote'
 
@@ -404,6 +405,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
   const [confidence, setConfidence] = useState<Record<number, number>>({})
   const [hints, setHints] = useState<Record<number, boolean>>({})
   const [results, setResults] = useState<Record<number, Result>>({})
+  const pendingRequests = useRef(new Map<number, PracticeRequest>())
   const [resultModal, setResultModal] = useState<{ practice: Practice; result: Result } | null>(null)
   const [started, setStarted] = useState(Date.now())
   const [loading, setLoading] = useState(true)
@@ -468,16 +470,13 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
     if (independent) return 'mastered'
     // 看提示答对 / 低信心答对 / 答错：至少已接触。
     // 连续两次及以上作答仍未独立掌握 → 练习中；首次作答 → 已接触。
-    const attempts = (practice.history?.length ?? 0) + (current ? 1 : 0)
+    // 提交后会重新拉取题库，服务端总数已包含本次作答。
+    const attempts = practice.attempt_count ?? practice.history?.length ?? 0
     return attempts >= 2 ? 'practicing' : 'exposed'
   }
 
-  const isWrong = (practice: Practice): boolean => {
-    // 会话内本次作答优先，否则看服务端历史错题标记。
-    const current = results[practice.id]
-    if (current) return !current.correct
-    return !!practice.ever_wrong
-  }
+  const isWrong = (practice: Practice): boolean =>
+    !!practice.ever_wrong || results[practice.id]?.correct === false
 
   const bankStats = useMemo(() => {
     const today = todayISO()
@@ -487,8 +486,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
     for (const practice of practices) {
       states[stateOf(practice)] += 1
       if (practice.due <= today) due += 1
-      const current = results[practice.id]
-      if (current ? !current.correct : !!practice.ever_wrong) wrong += 1
+      if (isWrong(practice)) wrong += 1
     }
     // stateOf / isWrong 依赖会话内的 results，这里显式声明依赖以保持统计同步。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -497,10 +495,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
 
   const visiblePractices = useMemo(() => {
     if (filter === 'all') return practices
-    if (filter === 'wrong') return practices.filter((p) => {
-      const current = results[p.id]
-      return current ? !current.correct : !!p.ever_wrong
-    })
+    if (filter === 'wrong') return practices.filter(isWrong)
     if (filter === 'mastered') return practices.filter((p) => stateOf(p) === 'mastered')
     return practices.filter((p) => stateOf(p) !== 'mastered')
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -569,9 +564,11 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
       })
       setFilter('review')
       const createdCount = res.count || res.created?.length || 0
+      const labels = new Set((res.created ?? []).map((p: Practice) => kindLabel(p.kind)))
+      const questionType = labels.size === 1 ? [...labels][0] : '复习题'
       const notice = res.fallback
-        ? `已用本地规则生成 ${createdCount} 道填空题`
-        : `已生成 ${createdCount} 道复习题`
+        ? `已用本地规则生成 ${createdCount} 道${questionType}`
+        : `已生成 ${createdCount} 道${questionType}`
       setMessage(`${notice}，没有通过原文审核的题目不会加入题库`)
       toast(notice)
     } catch (error) {
@@ -616,6 +613,8 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
     const seconds = Math.min(86400, Math.round((Date.now() - started) / 1000))
     setBusyAction('submit')
     setMessage('')
+    let saved = 0
+    let notice = ''
     try {
       const items = pendingPractices.map((p) => ({
         practice_id: p.id,
@@ -625,24 +624,25 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
         used_hint: hints[p.id] || false,
         seconds,
         version: p.version,
-        request_id: crypto.randomUUID(),
       }))
-      const res = await revisionRequest(root + '/practice/answer-batch', 'POST', { items })
-      const nextResults: Record<number, Result> = {}
-      for (const p of pendingPractices) {
-        const result = res.results?.[String(p.id)]
-        if (result) nextResults[p.id] = result
-      }
-      setResults((previous) => ({ ...previous, ...nextResults }))
-      await load()
-      window.dispatchEvent(new Event('learning-updated'))
-      const ok = res.succeeded ?? Object.keys(nextResults).length
-      const failed = res.failed ?? 0
-      setMessage(`已提交 ${ok} 道题的作答并安排复习${failed ? `，${failed} 道因版本已更新未提交，请刷新后重试` : ''}`)
-      toast(`已提交 ${ok} 道题`)
+      await submitPracticeBatches<Result>(
+        items, pendingRequests.current,
+        (batch) => revisionRequest(root + '/practice/answer-batch', 'POST', { items: batch }),
+        (results) => {
+          saved += Object.keys(results).length
+          setResults((previous) => ({ ...previous, ...results }))
+        },
+      )
+      const failed = items.length - saved
+      notice = `已提交 ${saved} 道题并安排复习${failed ? `，${failed} 道未提交，请核对后重试` : ''}`
+      if (saved) toast(`已提交 ${saved} 道题`)
     } catch (error) {
-      setMessage(error instanceof Error ? error.message : '提交失败，请稍后重试')
+      const reason = error instanceof Error ? error.message : '提交中断'
+      notice = `${reason}。已确认保存 ${saved} 道，剩余 ${pendingPractices.length - saved} 道可直接重试`
     } finally {
+      await load()
+      setMessage(notice)
+      if (saved) window.dispatchEvent(new Event('learning-updated'))
       setBusyAction(null)
     }
   }
@@ -660,7 +660,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
       const notice = res.reused
         ? '这道题已有同考点变式题，已保留在题库中'
         : res.fallback
-          ? '大模型不可用，已用本地规则生成 1 道填空题变式'
+          ? `已用本地规则生成 1 道${kindLabel(res.kind)}变式`
           : '已生成 1 道同考点变式题，加入复习题库'
       setMessage(notice)
       toast(notice)
@@ -916,7 +916,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                     </select>
                   </label>
                   <div className="exam-kind-picker">
-                    <span>题型 <small>不选则自动混合全部题型</small></span>
+                    <span>题型 <small>不选时由模型决定。本地出题支持选择、判断、填空，默认选择题。</small></span>
                     <div className="exam-kind-options">
                       {(Object.keys(KIND_LABEL) as QuestionKind[]).map((kind) => (
                         <label key={kind} className={`exam-kind${examKinds.includes(kind) ? ' active' : ''}`}>
@@ -1031,7 +1031,9 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                     {!!practice.history?.length && (
                       <details className="history-accordion">
                         <summary>
-                          错题与作答记录（作答 {practice.history.length} 次{practice.wrong_count ? ` · 答错 ${practice.wrong_count} 次` : ''}）
+                          错题与作答记录（共作答 {practice.attempt_count ?? practice.history.length} 次
+                          {practice.wrong_count ? ` · 答错 ${practice.wrong_count} 次` : ''}
+                          {(practice.attempt_count ?? 0) > practice.history.length && ` · 仅显示最近 ${practice.history.length} 次`}）
                         </summary>
                         <div className="practice-history-list">
                           {practice.history.map((attempt, attemptIndex) => {
@@ -1096,6 +1098,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                       <label>
                         作答信心
                         <select
+                          disabled={busyAction !== null || !!result}
                           value={confidence[practice.id] || 2}
                           onChange={(event) => setConfidence((previous) => ({ ...previous, [practice.id]: Number(event.target.value) }))}
                         >
@@ -1107,6 +1110,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                       <label className="practice-check">
                         <input
                           type="checkbox"
+                          disabled={busyAction !== null || !!result}
                           checked={hints[practice.id] || false}
                           onChange={(event) => setHints((previous) => ({ ...previous, [practice.id]: event.target.checked }))}
                         />
@@ -1156,7 +1160,7 @@ export default function CourseStudy({ courseId }: { courseId: number }) {
                             </button>
                           )
                         )}
-                        <button className="btn btn-sm btn-ghost" onClick={() => resetPractice(practice.id)}>重做</button>
+                        <button className="btn btn-sm btn-ghost" disabled={busyAction !== null} onClick={() => resetPractice(practice.id)}>重做</button>
                       </div>
                     )}
                   </article>

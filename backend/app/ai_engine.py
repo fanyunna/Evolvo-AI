@@ -220,12 +220,16 @@ def _analyze_goal_rule(
 
 def _build_plan_blueprint_rule(track: str, start: date, deadline: date) -> list[dict]:
     phases = TRACKS.get(track, TRACKS["general"])
-    total_days = max(14, (deadline - start).days)
-    seg = total_days // len(phases)
+    total_days = (deadline - start).days + 1
+    if total_days < 1:
+        raise ValueError("截止日期早于计划开始日期")
     out: list[dict] = []
     for i, phase in enumerate(phases):
-        s = start + timedelta(days=seg * i)
-        e = start + timedelta(days=min(total_days, seg * (i + 1) - 1))
+        # 含首尾两天，按比例分配余数。天数少于阶段数时允许多个阶段在同一天。
+        first = total_days * i // len(phases)
+        last = max(first, total_days * (i + 1) // len(phases) - 1)
+        s = start + timedelta(days=first)
+        e = start + timedelta(days=last)
         out.append({
             "title": phase["title"],
             "description": phase["desc"],
@@ -267,7 +271,7 @@ def _evaluate_submission_rule(criteria: list[str], content: str, file_name: str 
     return {"score": score, "results": results, "advice": advice, "engine": ENGINE, "note": NOTE}
 
 
-def _suggest_adjustments_rule(milestones: list[dict], weekly_hours: int) -> list[dict]:
+def adjustment_options(milestones: list[dict], weekly_hours: int) -> list[dict]:
     today = date.today()
     all_tasks = [t for m in milestones for t in m["tasks"]]
     total = len(all_tasks)
@@ -277,14 +281,14 @@ def _suggest_adjustments_rule(milestones: list[dict], weekly_hours: int) -> list
         t for t in all_tasks
         if t["status"] != "done" and not t.get("locked") and str(t["due_date"]) < str(today)
     ]
-    scores = [t["score"] for t in all_tasks if t.get("score")]
+    scores = [t["score"] for t in all_tasks if t.get("score") is not None]
 
     out: list[dict] = []
     if overdue:
         out.append({
             "key": "postpone",
             "title": f"顺延 {len(overdue)} 项已过期任务",
-            "detail": "把未锁定的逾期任务顺延 14 天；已完成、进行中和锁定任务保持不动。",
+            "detail": "把未锁定的逾期待办和进行中任务顺延 14 天。已完成和锁定任务保持不动。",
         })
     if pct >= 65:
         out.append({
@@ -295,15 +299,16 @@ def _suggest_adjustments_rule(milestones: list[dict], weekly_hours: int) -> list
     idle = [
         m for m in milestones
         if m["start_date"] < today
-        and all(t["status"] == "todo" for t in m["tasks"])
-        and not any(t.get("locked") for t in m["tasks"])
+        and len(m["tasks"]) > 2
+        and all(t["status"] == "todo" and not t.get("locked") and not t.get("has_history")
+                for t in m["tasks"])
     ]
     if idle:
         out.append({
             "key": "compress",
             "milestone_id": idle[0]["id"],
             "title": f"压缩「{idle[0]['title']}」阶段",
-            "detail": "该阶段已开始但没有任务启动：仅保留 2 个核心待办，其余待办移除；锁定任务始终保留。",
+            "detail": "该阶段尚无完成记录或成果。仅保留前 2 个待办，移除其余待办。",
         })
     if scores and sum(scores) / len(scores) < 70:
         out.append({
@@ -485,7 +490,7 @@ def evaluate_submission(criteria: list[str], content: str, file_name: str = "") 
 
 
 def suggest_adjustments(milestones: list[dict], weekly_hours: int) -> list[dict]:
-    items = _suggest_adjustments_rule(milestones, weekly_hours)
+    items = adjustment_options(milestones, weekly_hours)
     if not llm.enabled():
         return items
     try:
@@ -500,7 +505,8 @@ def suggest_adjustments(milestones: list[dict], weekly_hours: int) -> list[dict]
         out = []
         for i, raw in enumerate(refined):
             item = dict(items[i])
-            if isinstance(raw, dict):
+            # 对会移动逾期任务、删除任务的操作，保留确定的作用范围和条件。
+            if isinstance(raw, dict) and item["key"] not in {"postpone", "compress"}:
                 if isinstance(raw.get("title"), str) and raw["title"].strip():
                     item["title"] = raw["title"].strip()[:120]
                 if isinstance(raw.get("detail"), str) and raw["detail"].strip():

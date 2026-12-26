@@ -41,7 +41,7 @@
 - **自动定位最新回答**：发送问题、收到回答或打开对话时，AI 学伴面板会自动滚动到底部；
 - **StudyZone 风格界面**：主视觉改为蓝白渐变、浅蓝画布、白色卡片和蓝青主按钮，保留清晰的数据层级与目标澄清向导；
 - **手机端适配**：≤1180px 时右侧 AI 学伴改为全高抽屉，右下角提供“AI 学伴”悬浮入口；课程、学习计划、计划调整、目标向导和题库均在窄屏下改为单列/双列自适应布局。
-- **期末题库无 Key 兜底**：未配置 DeepSeek 或模型调用失败时，系统会从所选资料原文抽取句子生成本地填空题和同考点变式题，并明确标注“本地规则”；配置 Key 后仍优先使用大模型生成选择题并做原文审核。
+- **期末题库离线出题**。未配置 DeepSeek 或模型调用失败时，系统从勾选的题型中生成本地支持的选择、判断和填空题，并标明来源。仅勾选本地不支持的题型时会提示修改选择，不写入其他题型。
 
 ## 本次更新（2026-12-14）
 
@@ -87,7 +87,7 @@ v2 的目标是"看起来像个学生会想用的应用"，而不是后台管理
 - **学习周报**：把本周完成任务、专注时长、作业、出分打包成可复制/下载 Markdown 的报告。
 - **单词复习卡片**：词书提取的词自动带到这里，看英文回忆中文、翻面自评认识/模糊/忘了，
   掌握状态循环重排，每 5 词折算 1 积分。
-- **数据备份与恢复**：一键导出当前账号全部数据为 JSON，导入按标题+日期去重、幂等不覆盖。
+- **数据备份与恢复**。新版 JSON 备份使用稳定编号合并学习记录。备份包括学习画像、目标与历史路线、成果、排程、课程资料、笔记、练习、词书、作业、考试和专注记录。账号密码、密钥、AI 对话历史与认知中心上传的原始资料不在备份范围内。
 - **深色模式**：设置页切换，CSS 变量整体覆盖，选择保存在本机。
 - **学习工具闭环**：词书页提取生词后可一键生成 7 天艾宾浩斯复习计划（1/2/4/7 天间隔），
   落成真正的目标+路线+任务，因此能进入任务工作台、被番茄钟绑定、完成后数据回流成长分析——
@@ -121,6 +121,16 @@ v2 的目标是"看起来像个学生会想用的应用"，而不是后台管理
 > 避免把课程项目做成又一个制造焦虑的打卡工具。
 
 ## 快速开始
+
+已有数据时，请先停服并复制 `backend/evolve.db` 或 `EVOLVE_DB` 指向的数据库，再启动新版。首次运行会自动迁移旧库。若同一目标存在版本号相同的多条路线，编号最小的一条保留在原目标，其余各自归入名称带“恢复路线”的目标，原有任务、成果和调整记录保留。
+
+从旧版 JSON 导入后请核对同名课程。旧文件缺少稳定编号，历史上曾复用编号的同名课程可能难以区分。导入遇到无效任务日期、缺失的关联或同一目标下重复的路线版本时，会撤销本次导入。
+
+连续导入新版备份时，目标及其路线、作业、考试、课程和笔记会检查备份来源、导出时间和上次导入的内容。同一来源的较新文件可以更新从前次备份导入且本地未改动的条目。本地与来源都改过时优先保留本地版本，设置页会提示保留的数量。路线按整个目标判断，更新后请刷新已打开的工作台。旧文件缺少可验证标识时只保守合并，迁移到空账号建议直接使用最新的完整备份。
+
+学习任务合并结算状态时会保留本地编辑的标题和正文。若练习或词书在两个设备上各自产生不同的作答历史，导入会保留本地进度和对应的作答记录。建议先导出本地备份，再合并其他设备的文件。
+
+调整计划时，已提交过成果的任务即使重新打开也会保留。顺延会将逾期的未完成任务（含进行中）推迟 14 天。预览会提示超出目标截止日的任务数量和最晚日期，确认前请核对。
 
 ```bash
 # 1. 安装后端依赖（换机器或换 Python 后必须先执行）
@@ -206,22 +216,23 @@ evolve-ai-app/
 | POST | /api/auth/register | 注册 |
 | POST | /api/auth/login | 登录，返回 JWT |
 | GET | /api/auth/me | 当前用户 + 画像 |
-| PUT | /api/profile | 更新画像 |
+| PUT / PATCH | /api/profile | PUT 更新全部画像字段。PATCH 只保存传入的字段，可显式传空字符串或空列表清空相应值 |
 | POST/PATCH/DELETE | /api/profile/facts/{id} | 画像事实的增改删与确认 |
 | GET/POST | /api/goals | 目标列表 / 创建（含可行性分析） |
 | POST | /api/goals/{id}/plan | 生成成长路线（确认后调用） |
 | GET | /api/goals/{id}/plan | 读取路线（含版本历史） |
 | GET | /api/goals/{id}/plan/suggestions | 获取调整建议 |
-| POST | /api/goals/{id}/plan/adjust | 应用调整，版本 +1 |
+| POST | /api/goals/{id}/plan/preview | 传入 `keys` 预览具体变更，返回 `selected_keys`、`current_version`、`preview_token` |
+| POST | /api/goals/{id}/plan/adjust | 将预览结果依次作为 `keys`、`expected_version`、`preview_token` 提交。应用成功版本 +1，预览缺失或过期返回 409，需重新预览 |
 | PATCH | /api/tasks/{id} | 改任务状态 / 分类（body 可含 `status`、`category`） |
 | POST | /api/tasks/{id}/submit | 提交成果并生成评价 |
 | GET | /api/analysis | 分析看板数据（含积分/连续天数/徽章/热力图） |
 | GET | /api/ai/status | 当前 AI 引擎状态（不泄露密钥） |
 | POST | /api/ai/chat | AI 助手问答（模型不可用时返回 fallback 由前端本地回答） |
 | POST | /api/tools/vocab | 从英文文本提取生词，生成可导入自制词书的词表 |
-| POST | /api/tools/review-plan | 把生词排成 7 天艾宾浩斯复习计划（1/2/4/7 天间隔），落成目标+路线+任务 |
+| POST | /api/tools/review-plan | 词表与提取原文共享 20000 字符上限。每组最多 50 词，默认生成一份 7 天计划，按新学日期安排期内复习 |
 | GET | /api/goals/{id}/calendar.ics | 导出任务为 iCalendar 日历文件 |
-| POST | /api/focus/session | 记录一次专注番茄（写入成长轨迹并折算积分） |
+| POST | /api/focus/session | 每次完成专注记 5 分，休息不计分，与周报一致 |
 | GET | /api/focus/stats | 专注统计（今日/本周/累计番茄数与分钟数） |
 | GET | /api/homeworks | 作业列表 + 按科目汇总（总数/待办/完成/逾期） |
 | POST | /api/homeworks | 新增作业（科目、标题、截止日期、优先级） |
@@ -231,18 +242,19 @@ evolve-ai-app/
 | GET | /api/system/doctor | 系统自检：数据库/数据表/AI 引擎/文件解析依赖逐项检查（不泄露密钥） |
 | POST | /api/assessment/start | 基线评估出题（3 题，模型不可用回退规则题库） |
 | POST | /api/assessment/score | 基线评分：按答对数映射四档起点并写 ProgressLog |
-| GET/POST | /api/exams | 考试列表（含达成率统计）/ 新增考试 |
-| PATCH/DELETE | /api/exams/{id} | 填成绩（达成 +15 积分）/ 删除考试 |
+| GET/POST | /api/exams | 查询考试或一次创建考试与可选成绩。重试相同请求时复用 request_id |
+| PATCH/DELETE | /api/exams/{id} | 成绩为 0–100 的整数，达标计 15 分。传 actual_score 为 null 清空成绩，省略则保留。DELETE 删除考试 |
 | GET | /api/weekly-report | 学习周报数据（本周投入与产出） |
-| GET | /api/backup | 导出当前用户全部数据为 JSON |
-| POST | /api/restore | 导入备份（按标题+日期去重，幂等） |
+| GET | /api/backup | 导出当前用户的学习数据为第 2 版 JSON |
+| POST | /api/restore | 合并新旧版学习备份，遇到数据冲突时整次回滚 |
 | POST | /api/review/record | 记录一轮单词翻卡自测结果 |
 
 ### 本次新增接口（2026-12-14）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| POST | /api/courses/{course_id}/practice/answer-batch | 批量提交复习题作答（≤50 题，逐题独立提交、部分成功；幂等 + 乐观锁，单题失败不影响其他题；客观题传 `choice`，主观题传 `answer`） |
+| PUT | /api/courses/{course_id} | 更名时只传 `name`，服务端保留最新学习进度。未传入的字段不变 |
+| POST | /api/courses/{course_id}/practice/answer-batch | 每次请求最多 50 道，页面自动分批提交。重试未确认的相同答案时沿用原 `request_id`。客观题传 `choice`，主观题传 `answer` |
 | GET | /api/courses/{course_id}/practice/export?scope=all\|wrong\|review\|mastered | 导出题库/错题本完整数据（含答案、解析、原文出处、掌握度、作答历史；含题型与采分关键词），供前端生成 Markdown / PDF |
 | POST | /api/courses/{course_id}/files/batch | 批量导入课程本地资料（单文件 ≤20 MB，单次 ≤20 个 / 60 MB；单文件问题计入 `failed`，不阻断其他文件） |
 | GET/POST | /api/courses/{course_id}/notes | 读取 / 新建多模态知识点笔记（知识点、感悟、自己的图片） |
@@ -262,6 +274,20 @@ evolve-ai-app/
 > 完整接口以运行后的 `/docs`（OpenAPI）为准。`POST /api/homeworks/import` 保持兼容并支持可选 `priority`。
 
 ## 测试
+
+在项目根目录运行全套回归。后端测试入口会自动创建临时数据库，并为需要 HTTP 的用例启动临时本地服务。前端测试使用 Node.js 和 React 测试渲染器。
+
+```bash
+python -m pip install -r backend/requirements-test.txt
+python -m backend.tests.run_all
+cd frontend
+npm ci
+npm test
+npm run typecheck
+npm run build
+```
+
+如需单独运行现有接口冒烟测试，可在根目录启动服务，另开终端执行第二条命令。
 
 ```bash
 python run.py                       # 另开一个终端

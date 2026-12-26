@@ -7,51 +7,68 @@ interface State { mastery: Mastery; due: string; interval: number }
 interface Bank { id: number; name: string; words: string[]; translations: Record<string,string>; states: Record<string,State>; version: number; cursor: number }
 
 export default function ReviewPage({ go }: PageProps) {
-  const [bank, setBank] = useState<Bank | null>(null)
-  const [index, setIndex] = useState(0)
-  const [flipped, setFlipped] = useState(false)
+  const [{ bank, index, flipped, graded }, setCard] = useState({
+    bank: null as Bank | null, index: 0, flipped: false, graded: {} as Record<string, Mastery>,
+  })
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
-  const [graded, setGraded] = useState<Record<string, Mastery>>({})
+  const readId = useRef(0)
   const lock = useRef(false)
   const pending = useRef<{ book: number; word: string; mastery: Mastery; version: number; request_id: string } | null>(null)
 
-  async function refresh() {
-    if (lock.current || pending.current) return
+  async function refresh(manual = false) {
+    if (lock.current || (pending.current && !manual)) return
+    const id = ++readId.current
     try {
       const current: Bank | null = await revisionRequest('/word-study/current')
-      setIndex(current?.cursor || 0)
-      setBank(previous => {
-        if (previous?.id !== current?.id) {
-          setFlipped(false); setGraded({})
+      if (id !== readId.current) return
+      if (manual) pending.current = null
+      setCard(previous => {
+        const sameBook = previous.bank?.id === current?.id
+        // 相同进度的自动刷新保留本轮跳过的位置和翻面状态。
+        if (sameBook && current && previous.bank) {
+          if (current.version < previous.bank.version) return previous
+          if (!manual && current.version === previous.bank.version && current.cursor === previous.bank.cursor)
+            return { ...previous, bank: current }
         }
-        return current
+        return { bank: current, index: current?.cursor ?? 0, flipped: false,
+          graded: sameBook ? previous.graded : {} }
       })
-    } catch (error) { setMessage(error instanceof Error ? error.message : '读取进度失败') }
+      if (manual) setMessage('进度已同步')
+      return true
+    } catch (error) {
+      if (id === readId.current) setMessage(error instanceof Error ? error.message : '读取进度失败')
+    }
   }
   useEffect(() => {
-    refresh()
-    window.addEventListener('wordbook-selected', refresh)
-    window.addEventListener('focus', refresh)
+    const sync = () => { void refresh() }
+    sync()
+    window.addEventListener('wordbook-selected', sync)
+    window.addEventListener('focus', sync)
     return () => {
-      window.removeEventListener('wordbook-selected', refresh)
-      window.removeEventListener('focus', refresh)
+      ++readId.current
+      window.removeEventListener('wordbook-selected', sync)
+      window.removeEventListener('focus', sync)
     }
   }, [])
   const word = bank?.words[index % Math.max(1, bank.words.length)]
+  const flip = () => setCard(previous => ({ ...previous, flipped: !previous.flipped }))
   async function submit(mastery: Mastery) {
     if (!bank || !word || lock.current) return
+    ++readId.current // 保存前发出的查询不能覆盖本次评分。
     lock.current = true
     setBusy(true); setMessage('')
     const request = pending.current || { book: bank.id, word, mastery, version: bank.version, request_id: crypto.randomUUID() }
     pending.current = request
     try {
       const result = await revisionRequest('/wordbooks/' + request.book + '/grade', 'POST', request)
-      setBank(previous => previous ? { ...previous, version: result.version, cursor: result.cursor, states: { ...previous.states, [request.word]: result.state } } : previous)
-      setGraded(previous => ({ ...previous, [request.word]: request.mastery }))
+      setCard(previous => previous.bank?.id === request.book ? {
+        bank: { ...previous.bank, version: result.version, cursor: result.cursor,
+          states: { ...previous.bank.states, [request.word]: result.state } },
+        graded: { ...previous.graded, [request.word]: request.mastery },
+        index: result.cursor, flipped: false,
+      } : previous)
       pending.current = null
-      setFlipped(false)
-      setIndex(result.cursor)
       setMessage('进度已同步' + (result.points_earned ? ' · +' + result.points_earned + ' 积分' : ''))
     } catch (error) {
       setMessage((error instanceof Error ? error.message : '同步失败') + '。可重试本次提交，或重新载入服务端进度。')
@@ -61,24 +78,29 @@ export default function ReviewPage({ go }: PageProps) {
     <div className="page-head"><div><h1>单词复习卡片</h1><p className="sub">进度随账号保存，每个单词每天只计一次有效学习量。</p></div>
       <div style={{ display: 'flex', gap: 8 }}>
         <button className="btn" onClick={() => go('vocab')}>词书与生词提取</button>
-        <button className="btn" disabled={busy} onClick={() => { pending.current = null; refresh() }}>同步进度</button>
+        <button className="btn" disabled={busy} onClick={() => refresh(true)}>同步进度</button>
       </div></div>
-    {!bank || !word ? <div className="card card-pad"><p>在下方词书列表选择“开始学习”，即可载入词书及服务端进度。</p></div> : <>
-            {bank.version === 0 && <button className="btn" disabled={busy} onClick={async () => {
+    {!bank || !word ? <div className="card card-pad"><p>请打开“词书与生词提取”，在词书列表选择“开始学习”。</p></div> : <>
+      {bank.version === 0 && <button className="btn" disabled={busy || !!pending.current} onClick={async () => {
+        if (lock.current || pending.current) return
         if (!window.confirm('请确认旧版本机记录属于你本人。迁移仅导入当前词书的掌握状态，不增加积分。')) return
+        lock.current = true
+        ++readId.current
+        setBusy(true)
         try {
           const saved = JSON.parse(localStorage.getItem('evolve-review-cards') || '{}')
           const states = Object.fromEntries(bank.words.filter(word => ['new', 'fuzzy', 'known'].includes(saved.states?.[word]))
             .map(word => [word, saved.states[word]]))
           if (!Object.keys(states).length) { setMessage('当前浏览器没有可匹配的旧记录'); return }
           await revisionRequest('/wordbooks/' + bank.id + '/legacy-progress', 'PUT', { states })
-          await refresh()
-          setMessage('旧记录已迁移到当前账号')
+          lock.current = false
+          if (await refresh(true)) setMessage('旧记录已迁移到当前账号')
         } catch (error) { setMessage(error instanceof Error ? error.message : '迁移失败') }
+        finally { lock.current = false; setBusy(false) }
       }}>迁移本机旧版记录</button>}
       <p>{bank.name} · 第 {index % bank.words.length + 1} / {bank.words.length} 张 · 已认识 {Object.values(bank.states).filter(state => state.mastery === 'known').length} 词</p>
-      <div className="rv-card" role="button" tabIndex={0} onClick={() => setFlipped(!flipped)}
-        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setFlipped(!flipped) } }}>
+      <div className="rv-card" role="button" tabIndex={0} onClick={flip}
+        onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); flip() } }}>
         <div><span className="rv-hint">{flipped ? '回忆得怎么样？' : '先想词义，再翻面'}</span>
           <div className="rv-word">{flipped ? bank.translations[word] || '该词暂无中文释义' : word}</div>
           <p>{bank.states[word] ? '下次复习 ' + bank.states[word].due : '尚未学习'}</p></div>
@@ -90,7 +112,7 @@ export default function ReviewPage({ go }: PageProps) {
       </div>}
       {pending.current && !busy && <button className="btn" onClick={() => submit(pending.current!.mastery)}>重试本次提交</button>}
       <div className="rv-actions"><button className="btn" disabled={busy || !!pending.current} onClick={() => {
-        setIndex(previous => (previous + 1) % bank.words.length); setFlipped(false)
+        setCard(previous => ({ ...previous, index: (previous.index + 1) % bank.words.length, flipped: false }))
       }}>跳过</button></div>
       <p>本轮已提交 {Object.keys(graded).length} 个不同单词。作答成功即保存，关闭页面后可在其他设备继续。</p>
     </>}

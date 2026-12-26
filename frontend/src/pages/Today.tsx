@@ -40,7 +40,7 @@ export default function TodayPage({ me, go }: PageProps) {
         const res = await api.updateHomework(item.id, { status: 'done' })
         if (res.points_earned) toast(`作业完成 +${res.points_earned} 积分`)
       } else {
-        await api.patchTask(item.id, { status: 'done' })
+        await api.patchTask(item.id, { goal_id: item.goal_id, status: 'done' })
         toast('任务已完成')
       }
       await load()

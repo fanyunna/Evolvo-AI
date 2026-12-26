@@ -223,10 +223,20 @@ export default function BoardPage({ goals, activeId, go }: PageProps) {
 
       {openTask && (
         <TaskDetail
+          key={openTask.task.id}
           task={openTask.task}
           milestone={openTask.milestone}
           categories={categories}
           onClose={() => setOpenTask(null)}
+          onCategorySaved={(id, category) => {
+            // 切换全页加载态会卸载详情弹窗并清空尚未提交的文字与文件名。
+            const merge = (task: Task) => task.id === id ? { ...task, category } : task
+            setOpenTask((current) => current && { ...current, task: merge(current.task) })
+            setPlan((current) => current && {
+              ...current,
+              milestones: current.milestones.map((m) => ({ ...m, tasks: m.tasks.map(merge) })),
+            })
+          }}
           onChanged={async () => {
             await load()
           }}
@@ -241,31 +251,39 @@ function TaskDetail({
   milestone,
   categories,
   onClose,
+  onCategorySaved,
   onChanged,
 }: {
   task: Task
   milestone: string
   categories: string[]
   onClose: () => void
+  onCategorySaved: (id: number, category: string) => void
   onChanged: () => Promise<void>
 }) {
   const [content, setContent] = useState(task.submission?.content ?? '')
   const [fileName, setFileName] = useState(task.submission?.file_name ?? '')
   const [category, setCategory] = useState(task.category || '未分类')
+  const [savingCategory, setSavingCategory] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [note, setNote] = useState('')
 
   const saveCategory = async (next: string) => {
+    if (savingCategory) return
     const val = next.trim().slice(0, 40) || '未分类'
     setCategory(val)
     if (val === (task.category || '未分类')) return
+    setSavingCategory(true)
     try {
-      await api.patchTask(task.id, { category: val })
-      await onChanged()
+      const saved = await api.patchTask(task.id, { goal_id: task.goal_id, category: val })
+      onCategorySaved(saved.id, saved.category)
       toast('分类已更新')
-    } catch {
-      toast('分类保存失败')
+    } catch (e) {
+      setCategory(task.category || '未分类')
+      toast(e instanceof ApiError ? e.detail : '分类保存失败')
+    } finally {
+      setSavingCategory(false)
     }
   }
 
@@ -277,7 +295,7 @@ function TaskDetail({
     }
     setBusy(true)
     try {
-      const res = await api.submit(task.id, content, fileName)
+      const res = await api.submit(task.id, task.goal_id, content, fileName)
       setNote(res.note ?? '')
       await onChanged()
       onClose()
@@ -293,11 +311,11 @@ function TaskDetail({
     const next: Task['status'] = task.status === 'todo' ? 'doing' : task.status === 'doing' ? 'done' : 'todo'
     setBusy(true)
     try {
-      await api.patchTask(task.id, { status: next })
+      await api.patchTask(task.id, { goal_id: task.goal_id, status: next })
       await onChanged()
       onClose()
-    } catch {
-      toast('状态更新失败')
+    } catch (e) {
+      toast(e instanceof ApiError ? e.detail : '状态更新失败')
     } finally {
       setBusy(false)
     }
@@ -337,6 +355,7 @@ function TaskDetail({
           <input
             className="input"
             value={category}
+            disabled={savingCategory}
             onChange={(e) => setCategory(e.target.value)}
             onBlur={() => saveCategory(category)}
             onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); saveCategory(category) } }}
@@ -346,7 +365,8 @@ function TaskDetail({
         {categories.length > 0 && (
           <div className="cat-chips">
             {categories.filter((c) => c !== category).map((c) => (
-              <button key={c} className="cat-chip" onClick={() => saveCategory(c)}>{c}</button>
+              <button key={c} className="cat-chip" disabled={savingCategory}
+                onMouseDown={(event) => event.preventDefault()} onClick={() => saveCategory(c)}>{c}</button>
             ))}
           </div>
         )}

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class RegisterIn(BaseModel):
@@ -49,12 +49,14 @@ class GoalIn(BaseModel):
 
 
 class TaskPatch(BaseModel):
+    goal_id: int | None = None  # 旧客户端不带此字段
     status: str | None = None
     category: str | None = Field(default=None, max_length=40)
     locked: bool | None = None
 
 
 class SubmitIn(BaseModel):
+    goal_id: int | None = None
     content: str = Field(min_length=1)
     file_name: str = ""
 
@@ -62,6 +64,7 @@ class SubmitIn(BaseModel):
 class AdjustIn(BaseModel):
     keys: list[str]
     expected_version: int | None = None
+    preview_token: str | None = None
 
 
 class ChatIn(BaseModel):
@@ -69,8 +72,11 @@ class ChatIn(BaseModel):
     context: dict = {}
 
 
+VOCAB_TEXT_LIMIT = 20_000
+
+
 class VocabIn(BaseModel):
-    text: str = Field(min_length=1, max_length=20000)
+    text: str = Field(min_length=1, max_length=VOCAB_TEXT_LIMIT)
     min_length: int = 3
 
 
@@ -82,9 +88,17 @@ class FocusIn(BaseModel):
 
 
 class ReviewPlanIn(BaseModel):
-    words: list[str] = Field(min_length=1, max_length=200)
+    words: list[str] = Field(min_length=1, max_length=VOCAB_TEXT_LIMIT)
     title: str = "英语词汇复习"
     days: int = 7
+
+    @field_validator("words")
+    @classmethod
+    def check_word_list(cls, words: list[str]) -> list[str]:
+        # 从允许长度的原文中提取的去重词表必须可以直接生成计划。
+        if sum(map(len, words)) + len(words) - 1 > VOCAB_TEXT_LIMIT:
+            raise ValueError("词表超过 20000 字符，请拆分后生成计划")
+        return words
 
 
 class HomeworkIn(BaseModel):
@@ -109,6 +123,8 @@ class ExamIn(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     exam_date: date
     target_score: int = Field(ge=0, le=100)
+    actual_score: int | None = Field(default=None, ge=0, le=100)
+    request_id: str | None = Field(default=None, min_length=8, max_length=80)
     note: str = ""
 
 

@@ -6,13 +6,14 @@
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import delete, select
 
 from .db import Base, SessionLocal, engine, migrate
 from .models import (
     CoursePractice,
+    CourseNote,
     CourseSpace,
     AIChatMessage,
     Evaluation,
@@ -32,6 +33,11 @@ from .models import (
     Task,
     User,
     UserProfile,
+    RestoreReference,
+    WordBook,
+    WordProgress,
+    WordReceipt,
+    WordSelection,
 )
 from .security import hash_password
 from . import ai_engine
@@ -45,17 +51,14 @@ def run() -> None:
     migrate()
     db = SessionLocal()
     try:
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
         old = db.scalars(select(User).where(User.email == DEMO_EMAIL)).first()
         if old:
             goal_ids = [g.id for g in db.scalars(select(Goal).where(Goal.user_id == old.id)).all()]
             for gid in goal_ids:
-                plan = db.scalars(select(Plan).where(Plan.goal_id == gid)).first()
-                if plan:
-                    for m in plan.milestones:
-                        for t in m.tasks:
-                            if t.submission:
-                                db.delete(t.submission)
+                for plan in db.scalars(select(Plan).where(Plan.goal_id == gid)):
                     db.delete(plan)
+            db.flush()  # 先级联删除路线中的任务、成果和评价。
             db.execute(delete(Goal).where(Goal.user_id == old.id))
             db.execute(delete(Homework).where(Homework.user_id == old.id))
             db.execute(delete(Exam).where(Exam.user_id == old.id))
@@ -64,10 +67,17 @@ def run() -> None:
             db.execute(delete(AIChatMessage).where(AIChatMessage.user_id == old.id))
             db.execute(delete(ProgressLog).where(ProgressLog.user_id == old.id))
             db.execute(delete(StudySchedule).where(StudySchedule.user_id == old.id))
+            db.execute(delete(RestoreReference).where(RestoreReference.user_id == old.id))
+            db.execute(delete(WordSelection).where(WordSelection.user_id == old.id))
+            db.execute(delete(WordReceipt).where(WordReceipt.user_id == old.id))
+            book_ids = select(WordBook.id).where(WordBook.user_id == old.id)
+            db.execute(delete(WordProgress).where(WordProgress.book_id.in_(book_ids)))
+            db.execute(delete(WordBook).where(WordBook.user_id == old.id))
             # 课程空间及其学习记录：重新初始化演示数据时一并清理，避免残留旧课程
             course_ids = [c.id for c in db.scalars(
                 select(CourseSpace).where(CourseSpace.user_id == old.id)).all()]
             if course_ids:
+                db.execute(delete(CourseNote).where(CourseNote.course_id.in_(course_ids)))
                 practice_ids = [p.id for p in db.scalars(
                     select(CoursePractice).where(CoursePractice.course_id.in_(course_ids))).all()]
                 if practice_ids:
@@ -77,7 +87,7 @@ def run() -> None:
                 db.execute(delete(LearningTurn).where(LearningTurn.course_id.in_(course_ids)))
                 db.execute(delete(CourseSpace).where(CourseSpace.id.in_(course_ids)))
             db.delete(old)
-            db.commit()
+            db.flush()  # 与新演示数据一起提交，初始化失败时保留原数据。
 
         today = date.today()
 
@@ -85,7 +95,7 @@ def run() -> None:
             email=DEMO_EMAIL,
             name="小林",
             password_hash=hash_password(DEMO_PASSWORD),
-            created_at=__import__("datetime").datetime.now(),
+            created_at=now,
         )
         db.add(user)
         db.flush()
@@ -190,10 +200,11 @@ def run() -> None:
                 db.add(task)
                 db.flush()
                 if status == "done":
+                    task.completed_at = now + timedelta(days=day_offset)
                     sub = Submission(
                         task_id=task.id, content=sample_submission,
                         file_name=["能力清单.md", "project-setup.zip", "api-notes.md", "prompt-v2.md"][(mi + ti) % 4],
-                        created_at=__import__("datetime").datetime.now() + timedelta(days=day_offset),
+                        created_at=task.completed_at,
                     )
                     db.add(sub)
                     db.flush()
@@ -225,11 +236,10 @@ def run() -> None:
             ("task", "把第 2 阶段剩下的两项任务重新排了优先级", -1),
             ("task", "复查能力清单，补了一条可验证的例子", 0),
         ]
-        import datetime as _dt
         for kind, text, offset in events:
             db.add(ProgressLog(
                 user_id=user.id, type=kind, text=text,
-                created_at=_dt.datetime.now() + _dt.timedelta(days=offset),
+                created_at=now + timedelta(days=offset),
             ))
 
         # 演示作业：按科目分类，含已完成 / 进行中 / 待办 / 逾期四种状态
@@ -248,14 +258,14 @@ def run() -> None:
                 due_date=today + timedelta(days=due_off), priority=priority, status=status,
             )
             if status == "done":
-                hw.done_at = _dt.datetime.now() + _dt.timedelta(days=done_off)
+                hw.done_at = now + timedelta(days=done_off)
             db.add(hw)
             db.flush()
             if status == "done":
                 db.add(ProgressLog(
                     user_id=user.id, type="homework",
                     text=f"完成作业「{title}」· {course} +10 积分",
-                    created_at=_dt.datetime.now() + _dt.timedelta(days=done_off),
+                    created_at=hw.done_at,
                 ))
 
         # 演示考试：即将到来 + 已出成绩（含达成与未达成）
@@ -273,7 +283,7 @@ def run() -> None:
                 actual_score=actual, note=note,
             )
             if actual is not None:
-                ex.recorded_at = _dt.datetime.now() + _dt.timedelta(days=day_off)
+                ex.recorded_at = now + timedelta(days=day_off)
             db.add(ex)
             db.flush()
             if actual is not None:
@@ -281,7 +291,7 @@ def run() -> None:
                 db.add(ProgressLog(
                     user_id=user.id, type="exam",
                     text=f"考试「{title}」出分 {actual} 分，目标 {target} 分 · {result}",
-                    created_at=_dt.datetime.now() + _dt.timedelta(days=day_off),
+                    created_at=ex.recorded_at,
                 ))
 
         db.commit()

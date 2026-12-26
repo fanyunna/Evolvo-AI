@@ -8,6 +8,8 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 from copy import deepcopy
 from datetime import date, timedelta
 
@@ -45,6 +47,9 @@ def snapshot_plan(plan: Plan) -> dict:
                         "est_hours": task.est_hours,
                         "due": _iso(task.due_date),
                         "status": task.status,
+                        "completed_at": task.completed_at.isoformat() if task.completed_at else None,
+                        "submission_id": task.submission.id if task.submission else None,
+                        "submitted_at": task.submission.created_at.isoformat() if task.submission else None,
                         "category": task.category or "未分类",
                         "locked": bool(getattr(task, "locked", False)),
                     }
@@ -107,7 +112,8 @@ def compute_proposed(snapshot: dict, picked_items: list[dict], today: date) -> t
                 todo_seen = 0
                 removed = 0
                 for task in target["tasks"]:
-                    if task["status"] == "todo" and not task.get("locked"):
+                    if (task["status"] == "todo" and not task.get("locked")
+                            and not task.get("completed_at") and task.get("submission_id") is None):
                         todo_seen += 1
                         if todo_seen > 2:
                             removed += 1
@@ -141,11 +147,12 @@ def build_preview(
     *,
     today: date,
     capacity_hours: float,
+    deadline: date | None = None,
     warnings: list[str] | None = None,
 ) -> dict:
     before_index = _task_index(before)
     after_index = _task_index(proposed)
-    keys = {item.get("key") for item in picked_items}
+    keys = [item["key"] for item in picked_items]
     changes: list[dict] = []
 
     for task_id, (old, old_ms) in before_index.items():
@@ -159,7 +166,7 @@ def build_preview(
                 "after_due": None,
                 "before_hours": old["est_hours"],
                 "after_hours": None,
-                "reason": "压缩阶段：仅保留 2 个核心待办，其余降为可选。",
+                "reason": "压缩阶段，保留 2 个核心待办，移除此任务。",
             })
             continue
         new, new_ms = after_index[task_id]
@@ -216,11 +223,16 @@ def build_preview(
     remaining_after = sum(t["est_hours"] for t, _ in after_index.values() if t["status"] != "done")
     overdue_before = sum(1 for t, _ in before_index.values() if t["status"] != "done" and _date(t["due"]) < today)
     overdue_after = sum(1 for t, _ in after_index.values() if t["status"] != "done" and _date(t["due"]) < today)
-    moved = sum(1 for change in changes if change["before_due"] != change["after_due"])
+    moved = sum(1 for change in changes if change["type"] in {"rescheduled", "both"})
     shortened = sum(1 for change in changes if change["before_hours"] != change["after_hours"] and change["type"] != "removed")
     removed = sum(1 for change in changes if change["type"] == "removed")
     within_capacity = remaining_after <= capacity_hours + 0.05
     notes = list(warnings or [])
+    beyond = [change for change in changes if deadline and change["after_due"]
+              and change["before_due"] != change["after_due"] and _date(change["after_due"]) > deadline]
+    if beyond:
+        notes.append(f"有 {len(beyond)} 项任务调整后将超过目标截止日 {deadline}，"
+                     f"最晚到 {max(change['after_due'] for change in beyond)}。确认前请核对日期。")
     if not within_capacity:
         notes.append(
             f"调整后剩余任务预计 {remaining_after} 小时，可用时间约 {round(capacity_hours, 1)} 小时，仍然偏紧。"
@@ -228,10 +240,14 @@ def build_preview(
     elif not changes:
         notes.append("当前选择不会改变任何任务。可以换一个调整动作，或保持现有计划。")
 
+    # 任务状态、锁定和时间变化不一定增加计划版本，确认时还需核对实际预览内容。
+    inputs = [before, proposed, keys, today.isoformat(), capacity_hours, deadline.isoformat() if deadline else None]
+    preview_token = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
     return {
+        "preview_token": preview_token,
         "current_version": before["version"],
         "proposed_version": before["version"] + 1,
-        "selected_keys": sorted(keys),
+        "selected_keys": keys,
         "summary": {
             "tasks_before": len(before_index),
             "tasks_after": len(after_index),
@@ -307,7 +323,8 @@ def apply_snapshot_to_plan(
 
         if delete_missing:
             for task in list(milestone.tasks):
-                if task.id not in keep_task_ids and task.status == "todo" and not bool(getattr(task, "locked", False)):
+                if (task.id not in keep_task_ids and task.status == "todo" and not task.locked
+                        and task.completed_at is None and task.submission is None):
                     db.delete(task)
 
     db.flush()

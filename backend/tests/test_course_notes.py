@@ -128,6 +128,9 @@ with SessionLocal() as db:
     delete_course_note(cid, created["id"], owner, db)
     assert list_course_notes(cid, owner, db) == []
     keep = create_course_note(cid, NoteInput(title="保留", content="级联清理测试"), owner, db)
+    rejected(404, lambda: update_course_note(cid, created["id"], NoteUpdateInput(
+        title="旧页面", content="旧笔记"), owner, db), "笔记不存在")
+    assert list_course_notes(cid, owner, db)[0]["content"] == "级联清理测试"
     delete_course_space(cid, owner, db)
     assert db.query(CourseNote).filter_by(course_id=cid).count() == 0
     assert keep["title"] == "保留"

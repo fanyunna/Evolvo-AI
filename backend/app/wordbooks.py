@@ -100,16 +100,19 @@ def parse_file(payload):
             raise HTTPException(422, "提取内容过长，请拆分文件")
         words = extract_words(text)
         if rows is not None:
+            word_set = set(words)
             for row in rows:
                 if len(row) <= payload.column:
                     continue
-                english = row[payload.column].strip().lower()
+                english = row[payload.column].strip().lower().replace("’", "'")
                 chinese = next((value.strip() for index, value in enumerate(row)
                                 if index != payload.column and re.search(r"[一-鿿]", value)), "")
-                if english in words and chinese and english not in translations:
+                if english in word_set and chinese and english not in translations:
                     translations[english] = chinese[:1000]
-        if not words:
-            raise HTTPException(422, "未识别到英文单词。扫描版PDF请先做文字识别，再导入文本版")
+        # 多列表格仍返回预览列，允许用户从释义、序号等非词条列切换至英文列。
+        if not words and len(columns) < 2:
+            hint = "扫描版 PDF 请先做文字识别，再导入文本版" if extension == ".pdf" else "请核对文件内容"
+            raise HTTPException(422, "未识别到英文单词。" + hint)
         if len(words) > 20000:
             raise HTTPException(422, "每本最多20000个单词，请拆分文件")
         return {"words": words, "count": len(words), "columns": columns, "source": payload.filename, "translations": translations}

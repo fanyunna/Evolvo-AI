@@ -5,14 +5,15 @@ import json
 import re
 import zipfile
 from datetime import date, timedelta
+from decimal import Decimal
 from pathlib import Path
 from xml.etree import ElementTree
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import select, update
+from sqlalchemy import case, func, select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
-from .api import router, get_current_user, owned_course
+from .api import _local_time, router, get_current_user, owned_course
 from .db import get_db
 from .models import User, LearningRecord, CoursePractice, PracticeAttempt, CourseNote
 from .learning import find_record
@@ -182,7 +183,7 @@ def _candidate_terms(text: str) -> list[str]:
 
 def _review_sentences(chunk: dict) -> list[str]:
     text = str(chunk.get("text") or "")
-    parts = re.split(r"(?<=[。！？!?\.])\s*|\n+", text)
+    parts = re.split(r"(?<=[。！？!?])\s*|(?<=\.)(?!\d)\s*|\n+", text)
     sentences = []
     for part in parts:
         cleaned = re.sub(r"\s+", " ", part).strip()
@@ -193,8 +194,13 @@ def _review_sentences(chunk: dict) -> list[str]:
     return sentences
 
 
-def local_review_items(chunks: list[dict], count: int, topic: str = "") -> list[dict]:
-    """无大模型时，从资料句子生成带原文依据的填空题。"""
+_LOCAL_KINDS = ("choice", "truefalse", "blank")
+
+
+def local_review_items(
+    chunks: list[dict], count: int, topic: str = "", kinds: tuple[str, ...] = ("choice",),
+) -> list[dict]:
+    """从原文抽取唯一词条，按所选题型生成可判分的练习。"""
     topic_terms = query_terms(topic)
     sentence_rows: list[tuple[int, int, dict, str]] = []
     all_terms: list[str] = []
@@ -223,6 +229,19 @@ def local_review_items(chunks: list[dict], count: int, topic: str = "") -> list[
         if not own_terms:
             continue
         answer = own_terms[0]
+        blanked = sentence.replace(answer, "____", 1)
+        key = re.sub(r"\s+", "", blanked).lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        kind = kinds[len(items) % len(kinds)]
+        base = {"kind": kind, "explanation": f"原文：{sentence}", "sources": [chunk]}
+        if kind == "blank":
+            items.append({
+                **base, "question": f"请根据原文填空：{blanked}", "options": [], "correct": None,
+                "answer_text": answer, "keywords": [answer],
+            })
+            continue
         distractors = [
             term for term in all_terms
             if term.lower() != answer.lower() and term.lower() not in sentence.lower()
@@ -233,23 +252,20 @@ def local_review_items(chunks: list[dict], count: int, topic: str = "") -> list[
                 break
             if extra not in distractors and extra.lower() != answer.lower():
                 distractors.append(extra)
+        if kind == "truefalse":
+            # 判断的是候选词与原文是否一致，避免把未经验证的改写当成学科事实。
+            candidate = answer if len(items) % 2 == 0 else distractors[0]
+            items.append({
+                **base, "question": f"在下句空白处填入「{candidate}」与资料原文一致。{blanked}",
+                "options": ["正确", "错误"], "correct": 0 if candidate == answer else 1,
+            })
+            continue
         options = [answer, *distractors[:3]]
         shift = (sum(ord(char) for char in answer) + len(sentence)) % 4
         options = options[shift:] + options[:shift]
         correct = options.index(answer)
-        blanked = sentence.replace(answer, "____", 1)
         question = f"根据课程资料，填入空白处最合适的是：{blanked}"
-        key = re.sub(r"\s+", "", question).lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        items.append({
-            "question": question,
-            "options": options,
-            "correct": correct,
-            "explanation": f"原文：{sentence}",
-            "sources": [chunk],
-        })
+        items.append({**base, "question": question, "options": options, "correct": correct})
     return items
 
 def model_json(instruction, context):
@@ -339,9 +355,45 @@ KIND_SCHEMA = {
 }
 
 
-def normalize_answer(text: str) -> str:
-    """判分用的答案归一化：去空白与常见标点、统一大小写。"""
-    return re.sub(r"[\s，。；：！？、,.!?;:\"'“”‘’（）()《》【】\[\]：]+", "", (text or "").lower())
+_NUMBER = re.compile(r"(?:[+-]\s*)?(?:\d+(?:\.\d+)?|\.\d+)(?:[Ee][+-]?\d{1,6})?")
+_SIGNS = str.maketrans({
+    "−": "-", "－": "-", "﹣": "-", "＋": "+", "﹢": "+", "．": ".",
+    "×": "*", "÷": "/", "（": "(", "）": ")", "℃": "°C", "℉": "°F",
+})
+_IGNORED = re.compile(r"[\s，。；：！？、,.!?;:\"'“”‘’（）()《》【】\[\]]+")
+_MATH_IGNORED = re.compile(r"[\s，。；：！？、,.!?;:\"'“”‘’《》【】]+")
+
+
+def normalize_answer(text: str, *, numeric_blank: bool = False) -> tuple[str | Decimal, ...]:
+    """按完整数值比较一元正负号，保留公式中的二元运算符。"""
+    value = (text or "").strip().translate(_SIGNS)
+    if not numeric_blank:
+        value = value.lower()
+    elif value.startswith("(") and value.endswith(")") and _NUMBER.fullmatch(value[1:-1].strip()):
+        value = value[1:-1].strip()
+    ignored = _MATH_IGNORED if numeric_blank else _IGNORED
+    tokens: list[str | Decimal] = []
+    start = 0
+    for match in _NUMBER.finditer(value):
+        tokens.extend(ignored.sub("", value[start:match.start()]))
+        number = match.group()
+        if number[0] in "+-":
+            # x+2 中的 + 不能被 Decimal 吞掉。句首、等号后、中文叙述后的符号属于数值。
+            previous = value[:match.start()].rstrip()[-1:]
+            if re.fullmatch(r"[a-zA-Zα-ωΑ-Ω\d)\]]", previous):
+                tokens.append(number[0])
+                number = number[1:]
+            number = re.sub(r"\s+", "", number)
+        tokens.append(Decimal(number))
+        start = match.end()
+    tokens.extend(ignored.sub("", value[start:]))
+    return tuple(tokens)
+
+
+def _keyword_hit(answer: tuple, keyword: str) -> bool:
+    key = normalize_answer(keyword)
+    return bool(key) and any(answer[i:i + len(key)] == key
+                             for i, token in enumerate(answer) if token == key[0])
 
 
 def grade_answer(practice, choice, answer: str) -> tuple[bool, object, list[str]]:
@@ -356,18 +408,24 @@ def grade_answer(practice, choice, answer: str) -> tuple[bool, object, list[str]
         correct = choice is not None and choice == practice.correct
         return correct, practice.correct, []
     keywords = [str(k).strip() for k in (getattr(practice, "keywords", None) or []) if str(k).strip()]
-    user_norm = normalize_answer(answer)
-    ref_norm = normalize_answer(getattr(practice, "answer_text", "") or "")
-    hit = [kw for kw in keywords if normalize_answer(kw) and normalize_answer(kw) in user_norm]
+    reference = getattr(practice, "answer_text", "") or ""
+    numeric_blank = kind == "blank" and bool(_NUMBER.search(reference))
+    user_norm = normalize_answer(answer, numeric_blank=numeric_blank)
+    ref_norm = normalize_answer(reference, numeric_blank=numeric_blank)
     if not user_norm:
-        return False, getattr(practice, "answer_text", "") or "", hit
+        return False, reference, []
+    # 数值填空须连同单位或公式完整匹配，避免 2 米命中 2 米/秒，或仅命中部分算式。
+    if numeric_blank and user_norm != ref_norm:
+        return False, reference, []
+    keyword_tokens = normalize_answer(answer) if numeric_blank else user_norm
+    hit = [kw for kw in keywords if _keyword_hit(keyword_tokens, kw)]
     if ref_norm and ref_norm == user_norm:
-        return True, getattr(practice, "answer_text", ""), hit
+        return True, reference, hit
     if not keywords:
-        return False, getattr(practice, "answer_text", "") or "", hit
+        return False, reference, hit
     threshold = 1.0 if kind == "blank" else 0.6
     correct = len(hit) / len(keywords) >= threshold
-    return correct, getattr(practice, "answer_text", "") or "", hit
+    return correct, reference, hit
 
 
 def practice_data(practice):
@@ -528,9 +586,17 @@ def _local_fallback_review(
     payload: ReviewGenerateInput,
     note: str,
 ) -> dict:
-    local_items = local_review_items(selected, payload.count, payload.topic)
+    requested = tuple(dict.fromkeys(payload.kinds or ["choice"]))
+    kinds = tuple(k for k in requested if k in _LOCAL_KINDS)
+    if not kinds:
+        raise HTTPException(422, f"{note}本地出题仅支持选择题、判断题和填空题，请调整题型后重试。")
+    local_items = local_review_items(selected, payload.count, payload.topic, kinds)
     if not local_items:
         raise HTTPException(422, "资料中的完整句子太少，暂时无法自动出题，请上传更完整的文本资料")
+    labels = "、".join(dict.fromkeys(KIND_LABEL[item["kind"]] for item in local_items))
+    note += f"已按本地规则从原文生成{labels}。"
+    if len(kinds) < len(requested):
+        note += "本地出题不支持简答题和实验题，已跳过这些题型。"
     created: list[CoursePractice] = []
     for item in local_items:
         practice = CoursePractice(
@@ -603,7 +669,7 @@ def generate_review_set(
     if not llm.enabled():
         return _local_fallback_review(
             db, course_id, selected, payload,
-            "未配置 DeepSeek，已用本地规则从资料原文生成填空题；配置 Key 后可生成更丰富的选择题。",
+            "未配置 DeepSeek。",
         )
     # 混合题型：让模型按资料内容自动选择合适的题型，覆盖不同知识点、不重复。
     allowed_kinds = list(payload.kinds) if getattr(payload, "kinds", None) else list(QUESTION_KINDS)
@@ -622,13 +688,13 @@ def generate_review_set(
     except HTTPException as error:
         return _local_fallback_review(
             db, course_id, selected, payload,
-            f"大模型当前不可用（{error.detail}），已用本地规则从资料原文生成填空题。",
+            f"大模型当前不可用（{error.detail}）。",
         )
     raw_questions = generated.get("questions")
     if not isinstance(raw_questions, list) or not raw_questions:
         return _local_fallback_review(
             db, course_id, selected, payload,
-            "大模型未返回有效题目，已用本地规则从资料原文生成填空题。",
+            "大模型未返回有效题目。",
         )
 
     candidates: list[dict] = []
@@ -655,7 +721,7 @@ def generate_review_set(
     if not candidates:
         return _local_fallback_review(
             db, course_id, selected, payload,
-            "大模型返回的题目结构不完整，已用本地规则从资料原文生成填空题。",
+            "大模型未返回符合要求的题目。",
         )
 
     def verify_item_payload(index: int, item: dict) -> dict:
@@ -678,13 +744,13 @@ def generate_review_set(
     except HTTPException as error:
         return _local_fallback_review(
             db, course_id, selected, payload,
-            f"大模型审核未完成（{error.detail}），已用本地规则从资料原文生成填空题。",
+            f"大模型审核未完成（{error.detail}）。",
         )
     raw_verdicts = verification.get("items")
     if not isinstance(raw_verdicts, list):
         return _local_fallback_review(
             db, course_id, selected, payload,
-            "大模型审核结果格式异常，已用本地规则从资料原文生成填空题。",
+            "大模型审核结果格式异常。",
         )
     verdicts = {
         item["index"]: item for item in raw_verdicts
@@ -722,7 +788,7 @@ def generate_review_set(
         db.rollback()
         return _local_fallback_review(
             db, course_id, selected, payload,
-            "大模型生成的题目未通过原文核对，已用本地规则从资料原文生成填空题。",
+            "大模型生成的题目未通过原文核对。",
         )
     db.commit()
     for practice in created:
@@ -826,7 +892,10 @@ def generate_practice_variant(
                 if not terms:
                     continue
                 terms.sort(key=lambda term: (-len(term), term))
-                answer = terms[0]
+                answer = next((term for term in terms
+                               if re.sub(r"\s+", "", clean.replace(term, "____", 1)).lower() not in norm_original), None)
+                if not answer:
+                    continue
                 blanked = clean.replace(answer, "____", 1)
                 question = (f"请根据资料补全下文：{blanked}" if variant_kind == "blank"
                             else f"请根据资料回答：{blanked}")
@@ -866,17 +935,25 @@ def generate_practice_variant(
         return local_variant()
     return save_variant(variant, fallback=False)
 
+def _practices_with_counts(course_id: int):
+    """列表与导出共用全量统计，最近作答的显示上限不影响错题筛选。"""
+    wrong = PracticeAttempt.result["correct"].as_boolean().is_(False)
+    return (select(CoursePractice, func.count(PracticeAttempt.id), func.sum(case((wrong, 1), else_=0)))
+            .outerjoin(PracticeAttempt, PracticeAttempt.practice_id == CoursePractice.id)
+            .where(CoursePractice.course_id == course_id)
+            .group_by(CoursePractice.id)
+            .order_by(CoursePractice.due_date, CoursePractice.id))
+
+
 @router.get("/courses/{course_id}/practice")
 def list_practice(course_id: int, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     owned_course(course_id, user, db)
     result = []
-    for practice in db.scalars(select(CoursePractice).where(
-            CoursePractice.course_id == course_id).order_by(CoursePractice.due_date, CoursePractice.id)).all():
+    for practice, attempts_num, wrong_count in db.execute(_practices_with_counts(course_id)):
         attempts = db.scalars(select(PracticeAttempt).where(PracticeAttempt.practice_id == practice.id)
                               .order_by(PracticeAttempt.id.desc()).limit(10)).all()
-        wrong_count = sum(1 for attempt in attempts if attempt.result.get("correct") is False)
         result.append({**practice_data(practice),
-                       "attempt_count": len(attempts),
+                       "attempt_count": attempts_num,
                        "wrong_count": wrong_count,
                        "ever_wrong": wrong_count > 0,
                        "note": practice_note_meta(db, course_id, practice.id),
@@ -893,18 +970,15 @@ def export_practice(course_id: int, scope: str = "all", user: User = Depends(get
         raise HTTPException(400, "导出范围无效")
     today = date.today()
     items = []
-    for practice in db.scalars(select(CoursePractice).where(
-            CoursePractice.course_id == course_id).order_by(CoursePractice.due_date, CoursePractice.id)).all():
+    for practice, attempts_num, wrong_count in db.execute(_practices_with_counts(course_id)):
+        if scope == "wrong" and wrong_count == 0:
+            continue
         attempts = db.scalars(select(PracticeAttempt).where(PracticeAttempt.practice_id == practice.id)
-                              .order_by(PracticeAttempt.id.desc()).limit(10)).all()
-        wrong_count = sum(1 for attempt in attempts if attempt.result.get("correct") is False)
+                              .order_by(PracticeAttempt.id.desc())).all()
         latest = attempts[0].result if attempts else None
         independent = bool(latest and latest.get("correct") and not latest.get("used_hint")
                            and (latest.get("confidence") or 2) >= 2)
-        attempts_num = len(attempts)
         mastery = "mastered" if independent else ("practicing" if attempts_num >= 2 else ("exposed" if attempts_num == 1 else "untouched"))
-        if scope == "wrong" and wrong_count == 0:
-            continue
         if scope == "mastered" and mastery != "mastered":
             continue
         if scope == "review" and mastery == "mastered":
@@ -969,10 +1043,13 @@ def _apply_attempt(course_id: int, practice_id: int, payload, db: Session) -> di
     independent = correct and not payload.used_hint and payload.confidence >= 2
     latest = db.scalar(select(PracticeAttempt).where(PracticeAttempt.practice_id == practice_id)
                        .order_by(PracticeAttempt.id.desc()))
-    repeated_today = latest is not None and latest.created_at.date() == date.today()
-    early = practice.due_date > date.today()
-    interval = practice.interval if independent and (repeated_today or early) else min(30, max(2, practice.interval * 2)) if independent else 1
-    due = practice.due_date if independent and (repeated_today or early) else date.today() + timedelta(days=interval)
+    today = date.today()
+    repeated_today = latest is not None and _local_time(latest.created_at).date() == today
+    if independent and (repeated_today or practice.due_date > today):
+        interval, due = practice.interval, practice.due_date
+    else:
+        interval = min(30, max(2, practice.interval * 2)) if independent else 1
+        due = today + timedelta(days=interval)
     result = {"correct": correct, "answer": answer_value, "explanation": practice.explanation,
               "kind": kind, "kind_label": KIND_LABEL.get(kind, "选择题"),
               "hit_keywords": hit_keywords,

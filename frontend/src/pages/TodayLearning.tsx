@@ -21,6 +21,7 @@ export default function TodayLearning({ open }: { open: () => void }) {
       <span>{item.course} · {item.title}</span>
       <button className="btn" onClick={() => {
         sessionStorage.setItem('evolve-open-course', String(item.course_id))
+        sessionStorage.setItem('evolve-course-tab', item.kind === 'practice' ? 'study' : 'records')
         sessionStorage.setItem('evolve-learning-question', item.title)
         open()
       }}>{item.kind === 'task' ? '开始学习' : '开始复习'}</button>

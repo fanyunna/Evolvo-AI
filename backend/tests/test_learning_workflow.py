@@ -13,7 +13,7 @@ from backend.app.db import Base, engine, SessionLocal
 from backend.app.models import User, LearningRecord
 from backend.app.api import (
     create_course_space, CourseSpaceInput, tutor_course, TutorInput,
-    delete_course_space, export_course_space,
+    delete_course_space, export_course_space, update_course_space, list_course_spaces,
 )
 from backend.app.learning import (
     MaterialInput, material_preview, RecordInput, add_record, edit_record, remove_record, records, ReviewInput,
@@ -35,7 +35,7 @@ with SessionLocal() as db:
     other = User(email="other@test", name="other", password_hash="test")
     db.add_all([owner, other])
     db.commit()
-    course = create_course_space(CourseSpaceInput(name="高数"), owner, db)
+    course = create_course_space(CourseSpaceInput(name="高数", materials="微积分", questions="如何求导？"), owner, db)
     cid = course["id"]
     from backend.app.learning import AttachmentInput, add_course_file, list_course_files, open_course_file
     attachment = add_course_file(cid, AttachmentInput(filename="课件.pdf", data=base64.b64encode(b"%PDF-test").decode()), owner, db)
@@ -75,6 +75,16 @@ with SessionLocal() as db:
     rejected(404, lambda: finish_learning(cid, task["id"], FinishInput(result="independent", note="完成"), other, db))
     first_finish = finish_learning(cid, task["id"], FinishInput(result="assisted", note="提示后完成，需练习"), owner, db)
     assert not first_finish["already_finished"]
+    current = next(c for c in list_course_spaces(owner, db) if c["id"] == cid)
+    assert "提示后完成，需练习" in current["progress"]
+    renamed = update_course_space(cid, CourseSpaceInput(name="高等数学"), owner, db)
+    assert renamed["name"] == "高等数学"
+    assert all(renamed[key] == current[key] for key in ("materials", "progress", "questions"))
+    old_draft = CourseSpaceInput(name="微积分", materials=course["materials"], progress=course["progress"],
+                                 questions=course["questions"])
+    assert update_course_space(cid, old_draft, owner, db)["progress"] == current["progress"]
+    edited = update_course_space(cid, CourseSpaceInput(name="微积分", questions=""), owner, db)
+    assert edited["questions"] == "" and edited["progress"] == current["progress"]
     assert finish_learning(cid, task["id"], FinishInput(result="assisted", note="重试"), owner, db)["already_finished"]
     assert not any(item["id"] == task["id"] for item in learning_today(owner, db))
     evidence = [item for item in records(cid, owner, db) if item.get("source_task_id") == task["id"]]

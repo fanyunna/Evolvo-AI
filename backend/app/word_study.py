@@ -70,15 +70,17 @@ def grade_word(book_id: int, payload: GradeInput, user: User = Depends(get_curre
     states = dict(progress.states)
     before = states.get(payload.word, {})
     today = date.today()
-    # 同日重练可更新状态，不能重复拉长间隔。
+    # 提前答对或同日重练只更新状态，不把原到期日顺延到今天加间隔。
     interval = before.get("interval", 0)
-    if payload.mastery == "known":
-        if before.get("reviewed") != today.isoformat() and before.get("due", today.isoformat()) <= today.isoformat():
-            interval = min(30, max(2, interval * 2))
-    else:
+    due = before.get("due", today.isoformat())
+    if payload.mastery != "known":
         interval = 1
+        due = (today + timedelta(days=1)).isoformat()
+    elif before.get("reviewed") != today.isoformat() and due <= today.isoformat():
+        interval = min(30, max(2, interval * 2))
+        due = (today + timedelta(days=interval)).isoformat()
     states[payload.word] = {"mastery": payload.mastery, "interval": interval,
-                            "due": (today + timedelta(days=max(1, interval))).isoformat(), "reviewed": today.isoformat()}
+                            "due": due, "reviewed": today.isoformat()}
     cursor = (book.words.index(payload.word) + 1) % len(book.words)
     changed = db.execute(update(WordProgress).where(WordProgress.book_id == book.id, WordProgress.version == payload.version)
                          .values(states=states, version=payload.version + 1, cursor=cursor),

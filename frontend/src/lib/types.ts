@@ -129,6 +129,7 @@ export interface Evaluation {
 
 export interface Task {
   id: number
+  goal_id: number
   milestone_id: number
   title: string
   description: string
@@ -207,6 +208,7 @@ export interface PlanChange {
 }
 
 export interface PlanPreview {
+  preview_token: string
   current_version: number
   proposed_version: number
   selected_keys: string[]

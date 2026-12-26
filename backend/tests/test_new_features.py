@@ -8,6 +8,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import date, timedelta
 
 BASE = os.getenv("BASE", "http://127.0.0.1:8001").rstrip("/")
 TOKEN = ""
@@ -60,7 +61,7 @@ def run():
 
     status, ex = call("POST", "/api/exams", {
         "subject": "测试科目", "title": "回归测试考试",
-        "exam_date": "2026-12-20", "target_score": 80,
+        "exam_date": (date.today() + timedelta(days=5)).isoformat(), "target_score": 80,
     })
     check(status == 200 and ex["status"] == "upcoming", "新增考试")
     status, ex2 = call("PATCH", f"/api/exams/{ex['id']}", {"actual_score": 85})

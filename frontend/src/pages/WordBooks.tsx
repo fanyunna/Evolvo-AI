@@ -22,12 +22,14 @@ export default function WordBooks() {
   async function parse(selected: { filename: string; data: string }, index: number) {
     setBusy(true)
     setMessage('')
+    setColumn(index)
     try {
       const result = await revisionRequest('/wordbooks/preview', 'POST', { ...selected, column: index })
       setWords(result.words.map((word: string) => word + (result.translations?.[word] ? String.fromCharCode(9) + result.translations[word] : "")).join(String.fromCharCode(10)))
       setColumns(result.columns)
-      setColumn(index)
-      setMessage('识别到 ' + result.count + ' 个去重单词，请核对词表后保存。')
+      setMessage(result.count
+        ? '识别到 ' + result.count + ' 个去重单词，请核对词表后保存。'
+        : '当前列没有识别到英文单词，请切换“单词所在列”。')
     } catch (error) {
       setWords('')
       setMessage(error instanceof Error ? error.message : '解析失败')

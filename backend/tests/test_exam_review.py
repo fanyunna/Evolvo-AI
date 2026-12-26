@@ -5,12 +5,13 @@ import os
 import pathlib
 import tempfile
 from unittest.mock import patch
+from fastapi import HTTPException
 
 temporary = tempfile.TemporaryDirectory()
 os.environ["EVOLVE_DB"] = str(pathlib.Path(temporary.name) / "exam-review.db")
 
 from backend.app.db import Base, SessionLocal, engine
-from backend.app.models import User
+from backend.app.models import CoursePractice, User
 from backend.app.api import create_course_space, CourseSpaceInput
 from backend.app.learning import add_course_file, AttachmentInput
 from backend.app.course_study import (
@@ -103,7 +104,7 @@ with SessionLocal() as db:
     assert generate_practice_variant(course_id, original_id, user, db)["reused"] is True
     assert len(list_practice(course_id, user, db)) == 3
 
-    # 未配置大模型时的本地兜底：直接从资料句子生成带原文依据的填空题。
+    # 未配置大模型且未指定题型时，保留原有的四选一挖空题。
     # 显式关闭模型，避免开发机上配置了 Key 时测试走向真实 AI 路径。
     with patch("backend.app.course_study.llm.enabled", return_value=False):
         local = generate_review_set(
@@ -113,10 +114,49 @@ with SessionLocal() as db:
         )
     assert local["fallback"] is True and local["count"] == 2
     assert all("____" in item["question"] for item in local["created"])
+    assert all(item["kind"] == "choice" and len(item["options"]) == 4 for item in local["created"])
+    assert "选择题" in local["note"]
     local_original = local["created"][0]
     with patch("backend.app.course_study.llm.enabled", return_value=False):
         local_variant = generate_practice_variant(course_id, local_original["id"], user, db)
     assert local_variant["fallback"] is True and local_variant["variant_of"] == local_original["id"]
+
+    def request_kinds(kinds):
+        return generate_review_set(
+            course_id, ReviewGenerateInput(file_ids=[file_a, file_b], kinds=kinds, count=2), user, db,
+        )
+
+    with patch("backend.app.course_study.llm.enabled", return_value=False):
+        blanks = request_kinds(["blank"])
+        assert blanks["count"] == 2 and "填空题" in blanks["note"]
+        for item in blanks["created"]:
+            assert item["kind"] == "blank" and item["options"] == [] and "answer_text" not in item
+            stored = db.get(CoursePractice, item["id"])
+            assert stored.correct is None and stored.answer_text and stored.keywords == [stored.answer_text]
+            answer = AttemptInput(answer=stored.answer_text, confidence=2, seconds=10, version=0,
+                                  request_id=f"local-blank-{item['id']}")
+            assert answer_practice(course_id, item["id"], answer, user, db)["correct"]
+        original = blanks["created"][0]
+        variant = generate_practice_variant(course_id, original["id"], user, db)
+        assert variant["kind"] == "blank" and variant["options"] == []
+        assert variant["question"].split("：", 1)[-1] != original["question"].split("：", 1)[-1]
+        mixed = request_kinds(["truefalse", "blank", "short"])
+        assert [item["kind"] for item in mixed["created"]] == ["truefalse", "blank"]
+        assert mixed["created"][0]["options"] == ["正确", "错误"] and "跳过" in mixed["note"]
+        before = db.query(CoursePractice).count()
+        try:
+            request_kinds(["short", "experiment"])
+        except HTTPException as error:
+            assert error.status_code == 422 and "本地出题" in error.detail
+        else:
+            raise AssertionError("本地不支持的题型不能被替换成其他题型")
+        assert db.query(CoursePractice).count() == before
+
+    # 模型只返回未勾选的类型时，离线回退也不能忽略题型限制。
+    with patch("backend.app.course_study.llm.enabled", return_value=True), \
+         patch("backend.app.course_study.model_json", return_value=generated):
+        local = request_kinds(["blank"])
+        assert local["fallback"] and all(item["kind"] == "blank" for item in local["created"])
 
 engine.dispose()
 temporary.cleanup()

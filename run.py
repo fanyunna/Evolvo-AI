@@ -20,9 +20,10 @@ os.chdir(ROOT)
 # 端口唯一来源：环境变量 EVOLVE_PORT，默认 8001（避开常被占用的 8000）
 PORT = os.getenv("EVOLVE_PORT", "8001")
 
-if not (ROOT / "backend" / "evolve.db").exists():
+database = os.getenv("EVOLVE_DB", str(ROOT / "backend" / "evolve.db"))
+if database != ":memory:" and not pathlib.Path(database).exists():
     print("未发现数据库，正在初始化演示数据…")
-    subprocess.run([sys.executable, "-m", "backend.app.seed"], check=False)
+    subprocess.run([sys.executable, "-m", "backend.app.seed"], check=True)
 
 dist = ROOT / "frontend" / "dist" / "index.html"
 if not dist.exists():

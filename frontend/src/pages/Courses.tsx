@@ -13,14 +13,10 @@ import Icon from '../components/Icon'
 interface Course {
   id: number
   name: string
-  materials: string
-  progress: string
-  questions: string
 }
 
 type WorkspaceTab = 'files' | 'notes' | 'cram' | 'study' | 'records'
 
-const empty = { name: '', materials: '', progress: '', questions: '' }
 const TABS: { id: WorkspaceTab; step: string; label: string; desc: string }[] = [
   { id: 'files', step: '01', label: '资料库', desc: '导入课件、文档与图片' },
   { id: 'notes', step: '02', label: '笔记感悟', desc: '知识点配图 · 笔记与 AI 识图' },
@@ -29,49 +25,50 @@ const TABS: { id: WorkspaceTab; step: string; label: string; desc: string }[] = 
   { id: 'records', step: '05', label: '学习记录', desc: '证据 · 错题 · 七天排程' },
 ]
 
-const draftOf = (course: Course) => ({
-  name: course.name,
-  materials: course.materials,
-  progress: course.progress,
-  questions: course.questions,
-})
-
 export default function CoursesPage() {
   const [courses, setCourses] = useState<Course[]>([])
   const [selected, setSelected] = useState<number | null>(null)
-  const [draft, setDraft] = useState(empty)
+  const [name, setName] = useState('')
   const [tab, setTab] = useState<WorkspaceTab>('files')
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [destination] = useState(() => ({
+    id: Number(sessionStorage.getItem('evolve-open-course') || 0),
+    tab: sessionStorage.getItem('evolve-course-tab'),
+  }))
 
-  async function load(selectId?: number) {
+  async function load(selectId?: number, requestedTab?: string | null) {
     const response = await fetch('/api/courses', {
       headers: { Authorization: 'Bearer ' + getToken() },
     })
     if (!response.ok) throw new Error('读取课程失败，请检查登录和网络')
     const loaded: Course[] = await readCourseResponse(response)
     setCourses(loaded)
-    const requested = selectId ?? Number(sessionStorage.getItem('evolve-open-course') || 0)
-    if (requested) sessionStorage.removeItem('evolve-open-course')
-    const next =
-      loaded.find((item) => item.id === requested) ??
-      loaded.find((item) => item.id === selected) ??
-      loaded[0]
+    const requested = loaded.find((item) => item.id === selectId)
+    if (requestedTab && !requested) {
+      sessionStorage.removeItem('evolve-learning-question')
+      setMessage('该课程已不存在，请重新选择课程')
+    } else if (requestedTab === 'study' || requestedTab === 'records') {
+      setTab(requestedTab)
+    }
+    const next = requested ?? loaded.find((item) => item.id === selected) ?? loaded[0]
     if (next) {
       setSelected(next.id)
-      setDraft(draftOf(next))
+      setName(next.name)
     }
   }
 
   useEffect(() => {
-    load().catch((error) => setMessage(error.message)).finally(() => setLoading(false))
+    sessionStorage.removeItem('evolve-open-course')
+    sessionStorage.removeItem('evolve-course-tab')
+    load(destination.id, destination.tab).catch((error) => setMessage(error.message)).finally(() => setLoading(false))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   async function save(event: React.FormEvent) {
     event.preventDefault()
-    if (!draft.name.trim()) {
+    if (!name.trim()) {
       setMessage('请先填写课程名称')
       return
     }
@@ -81,12 +78,12 @@ export default function CoursesPage() {
       const response = await fetch(selected === null ? '/api/courses' : '/api/courses/' + selected, {
         method: selected === null ? 'POST' : 'PUT',
         headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + getToken() },
-        body: JSON.stringify({ ...draft, name: draft.name.trim() }),
+        body: JSON.stringify({ name: name.trim() }),
       })
       if (!response.ok) throw new Error('保存失败，请检查输入或稍后重试')
       const course: Course = await readCourseResponse(response)
       setSelected(course.id)
-      setDraft(draftOf(course))
+      setName(course.name)
       await load(course.id)
       setMessage(selected === null ? '课程已创建，接下来导入第一份资料吧' : '课程名称已保存')
     } catch (error) {
@@ -107,7 +104,7 @@ export default function CoursesPage() {
       })
       if (!response.ok) throw new Error('删除失败，请稍后重试')
       setSelected(null)
-      setDraft(empty)
+      setName('')
       setTab('files')
       await load()
       setMessage('课程及关联记录已删除')
@@ -120,7 +117,7 @@ export default function CoursesPage() {
 
   const selectCourse = (course: Course) => {
     setSelected(course.id)
-    setDraft(draftOf(course))
+    setName(course.name)
     setMessage('')
   }
 
@@ -172,7 +169,7 @@ export default function CoursesPage() {
                 aria-pressed={selected === null}
                 onClick={() => {
                   setSelected(null)
-                  setDraft(empty)
+                  setName('')
                   setMessage('')
                 }}
               >
@@ -200,11 +197,11 @@ export default function CoursesPage() {
                     required
                     maxLength={100}
                     placeholder="例如：数据结构、软件工程、大学英语"
-                    value={draft.name}
-                    onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                    value={name}
+                    onChange={(event) => setName(event.target.value)}
                   />
                 </label>
-                <button className="btn btn-primary" disabled={busy || !draft.name.trim()}>
+                <button className="btn btn-primary" disabled={busy || !name.trim()}>
                   {busy ? '正在创建…' : '创建课程并开始'}
                 </button>
               </form>
@@ -221,7 +218,7 @@ export default function CoursesPage() {
                   <span className="course-symbol" aria-hidden="true"><Icon name="book" /></span>
                   <div>
                     <span className="course-active-tag">当前课程</span>
-                    <h2>{draft.name || '未命名课程'}</h2>
+                    <h2>{name || '未命名课程'}</h2>
                     <p>五步工作台：导入资料 → 记录图文笔记 → 突击划重点 → 生成期末复习题 → 复盘学习记录。</p>
                   </div>
                 </div>
@@ -240,11 +237,11 @@ export default function CoursesPage() {
                       <input
                         required
                         maxLength={100}
-                        value={draft.name}
-                        onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                        value={name}
+                        onChange={(event) => setName(event.target.value)}
                       />
                     </label>
-                    <button className="btn btn-primary" disabled={busy || !draft.name.trim()}>
+                    <button className="btn btn-primary" disabled={busy || !name.trim()}>
                       {busy ? '正在保存…' : '保存修改'}
                     </button>
                   </form>

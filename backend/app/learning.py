@@ -6,19 +6,25 @@ import base64
 import pathlib
 from datetime import date, timedelta
 from typing import Any, Literal
+from uuid import uuid4
 
 from fastapi import Depends, HTTPException
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import and_, delete, select, update
 from sqlalchemy.orm import Session
 
-from .api import router, get_current_user, owned_course, course_space_data, course_turns
+from .api import router, get_current_user, owned_course, course_space_data, course_turns, remove_scheduled_items
 from .db import get_db
 from .models import User, LearningRecord, LearningTurn, CourseSpace, Homework, Exam
 from . import llm
 
 
-class RecordInput(BaseModel):
+class RecordRevision(BaseModel):
+    revision: str | None = Field(default=None, max_length=64)
+
+
+class RecordInput(RecordRevision):
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
     kind: Literal["evidence", "mistake", "summary", "exam", "task"]
     title: str = Field(min_length=1, max_length=300)
     content: str = Field(default="", max_length=8000)
@@ -29,8 +35,33 @@ class RecordInput(BaseModel):
     minutes: int = Field(default=25, ge=5, le=480)
 
 
+def _revision(record):
+    # 旧记录首次修改前使用创建时间，避免未编辑记录共用一个初始版本。
+    return record.data.get("revision") or record.created_at.isoformat()
+
+
 def record_data(record):
-    return {"id": record.id, "kind": record.kind, **record.data}
+    return {**record.data, "id": record.id, "kind": record.kind, "revision": _revision(record)}
+
+
+def _unchanged_record(record):
+    """在写入或删除时检查读取的快照，防止两次操作之间的改动丢失。"""
+    return and_(
+        LearningRecord.id == record.id, LearningRecord.course_id == record.course_id,
+        LearningRecord.created_at == record.created_at, LearningRecord.kind == record.kind,
+        LearningRecord.data == record.data,
+    )
+
+
+def _write_record(db, record, revision, data, kind=None):
+    if revision is not None and revision != _revision(record):
+        raise HTTPException(409, "记录已更新，请刷新后重新编辑")
+    changed = db.execute(update(LearningRecord).where(_unchanged_record(record))
+        .values(kind=kind or record.kind, data={**data, "revision": uuid4().hex}),
+        execution_options={"synchronize_session": False})
+    if changed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "记录已更新，请刷新后重试")
 
 
 def find_record(course_id, record_id, user, db):
@@ -50,7 +81,7 @@ def checked_data(payload, course_id, db):
             LearningTurn.id == payload.source_turn_id, LearningTurn.course_id == course_id))
         if turn is None:
             raise HTTPException(422, "证据必须来自当前课程")
-    data = payload.model_dump(mode="json", exclude={"kind"})
+    data = payload.model_dump(mode="json", exclude={"kind", "revision", "request_id"})
     data["title"] = payload.title.strip()
     return data
 
@@ -66,7 +97,28 @@ def records(course_id: int, user: User = Depends(get_current_user), db: Session 
 def add_record(course_id: int, payload: RecordInput,
                user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     owned_course(course_id, user, db)
-    record = LearningRecord(course_id=course_id, kind=payload.kind, data=checked_data(payload, course_id, db))
+    data = checked_data(payload, course_id, db)
+    record = LearningRecord(course_id=course_id, kind=payload.kind, data=data)
+    if payload.request_id:
+        # SQLite 先取得写锁再检查重试，避免并行新建，且不改变课程更新时间。
+        locked = db.execute(update(CourseSpace).where(
+            CourseSpace.id == course_id, CourseSpace.user_id == user.id,
+        ).values(updated_at=CourseSpace.updated_at), execution_options={"synchronize_session": False})
+        if locked.rowcount != 1:
+            db.rollback()
+            raise HTTPException(404, "课程不存在")
+        # 备份要求同一账号所有学习记录的标识唯一，包括不同课程下的记录。
+        previous = db.scalar(select(LearningRecord).join(CourseSpace).where(
+            CourseSpace.user_id == user.id, LearningRecord.backup_uid == payload.request_id,
+        ).execution_options(populate_existing=True))
+        if previous is not None:
+            if previous.course_id != course_id or previous.kind != payload.kind or previous.data != data:
+                db.rollback()
+                raise HTTPException(409, "该记录已保存过不同内容，请刷新后编辑已保存的记录")
+            result = record_data(previous)
+            db.commit()
+            return result
+        record.backup_uid = payload.request_id
     db.add(record)
     db.commit()
     db.refresh(record)
@@ -77,26 +129,46 @@ def add_record(course_id: int, payload: RecordInput,
 def edit_record(course_id: int, record_id: int, payload: RecordInput,
                 user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     record = find_record(course_id, record_id, user, db)
-    record.kind = payload.kind
+    if record.kind in ("attachment", "source_chat"):
+        raise HTTPException(422, "此条目不支持作为学习记录编辑")
     values = checked_data(payload, course_id, db)
     changes = {key: values[key] for key in payload.model_fields_set if key in values}
-    record.data = {**record.data, **changes}
+    if record.kind == "task" and record.data.get("result") and (
+        payload.kind != "task" or changes.get("status", "done") != "done"
+    ):
+        raise HTTPException(409, "任务已结算，无法改回待办。如需再次学习，请新建记录")
+    _write_record(db, record, payload.revision, {**record.data, **changes}, payload.kind)
     db.commit()
+    db.refresh(record)
     return record_data(record)
 
 
 @router.delete("/courses/{course_id}/records/{record_id}")
 def remove_record(course_id: int, record_id: int,
-                  user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+                  user: User = Depends(get_current_user), db: Session = Depends(get_db),
+                  revision: str | None = None):
     record = find_record(course_id, record_id, user, db)
-    db.delete(record)
+    if revision is not None and revision != _revision(record):
+        raise HTTPException(409, "记录已更新，请刷新后再删除")
+    removed = db.execute(delete(LearningRecord).where(_unchanged_record(record)),
+                         execution_options={"synchronize_session": "fetch"})
+    if removed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "记录已更新，请刷新后再删除")
+    remove_scheduled_items(db, user.id, {f"record-{record_id}"})
+    if record.kind == "task":
+        for evidence in db.scalars(select(LearningRecord).where(
+            LearningRecord.course_id == course_id,
+            LearningRecord.data["source_task_id"].as_integer() == record_id,
+        )):
+            _write_record(db, evidence, None, {**evidence.data, "source_task_id": None})
     db.commit()
     from .rag import clear_cache
     clear_cache(course_id=course_id, file_id=record_id)
     return {"ok": True}
 
 
-class ReviewInput(BaseModel):
+class ReviewInput(RecordRevision):
     result: Literal["forgot", "assisted", "independent"]
     note: str = Field(default="", max_length=4000)
 
@@ -105,21 +177,23 @@ class ReviewInput(BaseModel):
 def review_record(course_id: int, record_id: int, payload: ReviewInput,
                   user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     record = find_record(course_id, record_id, user, db)
+    if record.kind not in ("mistake", "evidence"):
+        raise HTTPException(422, "请在错题或学习证据中记录复习结果")
     data = dict(record.data)
-    previous_reviews = data.get("reviews", [])
-    already_today = bool(previous_reviews and previous_reviews[-1]["date"] == date.today().isoformat())
-    early = data.get("due", "") > date.today().isoformat()
-    old_streak = int(data.get("streak", 0))
-    streak = old_streak if payload.result == "independent" and (already_today or early) else old_streak + 1 if payload.result == "independent" else 0
+    today = date.today()
+    early = data.get("due", "") > today.isoformat()
+    data["streak"] = int(data.get("streak", 0))
     intervals = [1, 2, 4, 7, 14, 30]
-    data["streak"] = streak
-    if payload.result != "independent" or not (already_today or early):
-        data["due"] = (date.today() + timedelta(days=intervals[min(streak, 5)])).isoformat()
+    # 同日重做通常尚未到期，但辅导纠错会让已复习过的条目重新到期。
+    if payload.result != "independent" or not early:
+        data["streak"] = data["streak"] + 1 if payload.result == "independent" else 0
+        data["due"] = (today + timedelta(days=intervals[min(data["streak"], 5)])).isoformat()
     data["status"] = payload.result if payload.result != "forgot" else "pending"
     data["reviews"] = [*data.get("reviews", []), {
-        "date": date.today().isoformat(), "result": payload.result, "note": payload.note}]
-    record.data = data
+        "date": today.isoformat(), "result": payload.result, "note": payload.note}]
+    _write_record(db, record, payload.revision, data)
     db.commit()
+    db.refresh(record)
     return record_data(record)
 
 
@@ -212,7 +286,8 @@ def schedule(payload: ScheduleInput, user: User = Depends(get_current_user), db:
     for homework in db.scalars(select(Homework).where(Homework.user_id == user.id, Homework.status != "done")).all():
         pending.append({"key": "homework-" + str(homework.id), "course": homework.course,
                         "title": homework.title, "due": homework.due_date.isoformat(), "minutes": 25})
-    for exam in db.scalars(select(Exam).where(Exam.user_id == user.id, Exam.exam_date >= date.today())).all():
+    for exam in db.scalars(select(Exam).where(Exam.user_id == user.id, Exam.actual_score.is_(None),
+                                             Exam.exam_date >= date.today())).all():
         pending.append({"key": "exam-" + str(exam.id), "course": exam.subject,
                         "title": "考前复习 · " + exam.title, "due": exam.exam_date.isoformat(), "minutes": 45})
     from .models import CoursePractice
@@ -319,7 +394,7 @@ def material_preview(course_id: int, payload: MaterialInput,
     return {"draft": text}
 
 
-class FinishInput(BaseModel):
+class FinishInput(RecordRevision):
     result: Literal["assisted", "independent", "forgot"]
     note: str = Field(min_length=1, max_length=4000)
 
@@ -336,13 +411,14 @@ def learning_today(user: User = Depends(get_current_user), db: Session = Depends
                 scheduled.update(item["key"] for item in day["items"])
     items = []
     for record in db.scalars(select(LearningRecord).where(LearningRecord.course_id.in_(list(names)))).all():
-        if record.kind in ("task", "mistake", "evidence") and record.data.get("status") != "done":
-            if record.data["due"] <= date.today().isoformat() or "record-" + str(record.id) in scheduled:
+        if record.kind in ("task", "exam", "mistake", "evidence") and record.data.get("status") != "done":
+            scheduled_task = record.kind in ("task", "exam") and "record-" + str(record.id) in scheduled
+            if record.data["due"] <= date.today().isoformat() or scheduled_task:
                 items.append({**record_data(record), "course_id": record.course_id,
                               "course": names[record.course_id]})
     from .models import CoursePractice
     for practice in db.scalars(select(CoursePractice).where(CoursePractice.course_id.in_(list(names)))).all():
-        if practice.due_date <= date.today() or "practice-" + str(practice.id) in scheduled:
+        if practice.due_date <= date.today():
             items.append({"id": practice.id, "course_id": practice.course_id,
                           "course": names[practice.course_id], "title": practice.question,
                           "kind": "practice", "due": practice.due_date.isoformat()})
@@ -352,7 +428,6 @@ def learning_today(user: User = Depends(get_current_user), db: Session = Depends
 @router.post("/courses/{course_id}/records/{record_id}/finish")
 def finish_learning(course_id: int, record_id: int, payload: FinishInput,
                     user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    from sqlalchemy import update
     from .models import ProgressLog
     record = find_record(course_id, record_id, user, db)
     if record.kind != "task":
@@ -361,19 +436,17 @@ def finish_learning(course_id: int, record_id: int, payload: FinishInput,
         raise HTTPException(422, "请填写学习结果")
     before = dict(record.data)
     if before.get("status") == "done":
+        if payload.revision is not None and (before.get("result"), before.get("result_note")) != (payload.result, payload.note):
+            raise HTTPException(409, "其他页面已提交不同的学习结果，请刷新核对")
         return {"ok": True, "already_finished": True}
     # 乐观锁确保重试或重复点击只产生一份学习证据。
     updated = {**before, "status": "done", "result": payload.result, "result_note": payload.note}
-    changed = db.execute(update(LearningRecord).where(
-        LearningRecord.id == record.id, LearningRecord.data == before
-    ).values(data=updated), execution_options={"synchronize_session": False})
-    if changed.rowcount != 1:
-        db.rollback()
-        raise HTTPException(409, "任务已变化，请刷新后重试")
+    _write_record(db, record, payload.revision, updated)
     evidence = {**before, "title": before["title"], "content": payload.note,
                 "status": payload.result if payload.result != "forgot" else "pending",
                 "source_task_id": record.id,
                 "due": (date.today() + timedelta(days=2 if payload.result == "independent" else 1)).isoformat()}
+    evidence.pop("revision", None)
     db.add(LearningRecord(course_id=course_id,
                          kind="evidence" if payload.result == "independent" else "mistake", data=evidence))
     course = owned_course(course_id, user, db)
